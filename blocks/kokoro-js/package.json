@@ -1,0 +1,26 @@
+{
+  "name": "@tinyfused/kokoro",
+  "version": "0.0.0",
+  "description": "Drop-in replacement for kokoro-js with no GPL code: same API, Kokoro's own G2P (Misaki, ported to JS) instead of eSpeak NG, the network of Kokoro-82M on hand-written WebGPU kernels, its front part in ONNX Runtime Web, fallback to transformers.js for everything else.",
+  "license": "(MIT AND Apache-2.0)",
+  "type": "module",
+  "exports": {
+    ".": { "types": "./types/kokoro.d.ts", "default": "./tf_kokoro_032.js" },
+    "./package.json": "./package.json"
+  },
+  "types": "./types/kokoro.d.ts",
+  "files": [
+    "tf_kokoro_032.js", "tf_text_path.js", "kokoro_status.js", "tf_splitter.js", "kokoro_g2p_v2.js", "spacy_tok.js", "spacy_tagger_v2.js", "spacy_tagger_v3.js", "msgpack_mini.js",
+    "misaki_en.js", "num2words_en.js", "fallback_en.js", "bart_g2p.js",
+    "tf_files.js", "kokoro_front.js", "onnx_tap.js", "kokoro_network.js", "gen_build_v4.js", "gen_kernels_v4.js", "gen_kernels.js",
+    "handoff.js", "gpu_work.mjs", "pool.js", "dec_kernels.js", "dec_build.js",
+    "types/kokoro.d.ts", "README.md", "LICENSE", "THIRD_PARTY_LICENSES.md", "CHANGES.upstream.md"
+  ],
+  "dependencies": {
+    "@huggingface/transformers": "3.5.1",
+    "onnxruntime-web": "1.22.0"
+  },
+  "keywords": ["kokoro", "tts", "text-to-speech", "webgpu", "kokoro-js", "drop-in", "misaki", "g2p"],
+  "repository": { "type": "git", "url": "git+https://github.com/tinyfused/tinyfused.git", "directory": "blocks/kokoro-js" },
+  "engines": { "node": ">=24" }
+}

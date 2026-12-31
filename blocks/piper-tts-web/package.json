@@ -1,0 +1,23 @@
+{
+  "name": "@tinyfused/piper-tts-web",
+  "version": "0.0.0",
+  "description": "Drop-in replacement for @mintplex-labs/piper-tts-web: same API; for en_US-ljspeech-medium, en_US-lessac-medium, en_US-amy-medium and en_US-ryan-medium the audio comes from hand-written WebGPU kernels (f16 or f32 path) and the phonemizer is not rebuilt per chunk; in bundled apps the original's own pipeline runs with its model call answered by the same kernels; everything else falls back to the original library.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": { "types": "./types/piper-tts-web.d.ts", "default": "./tf_piper.js" },
+    "./package.json": "./package.json"
+  },
+  "types": "./types/piper-tts-web.d.ts",
+  "files": [
+    "tf_piper.js", "piper_version.js", "gpu_work.mjs", "piper.js", "pk.js", "pk_enc.js", "pk_dp.js", "onnx_tap.js",
+    "types/piper-tts-web.d.ts", "README.md", "LICENSE", "THIRD_PARTY_LICENSES.md", "CHANGES.upstream.md"
+  ],
+  "peerDependencies": {
+    "@mintplex-labs/piper-tts-web": "1.0.5",
+    "onnxruntime-web": "^1.18.0"
+  },
+  "keywords": ["piper", "tts", "text-to-speech", "webgpu", "piper-tts-web", "drop-in"],
+  "repository": { "type": "git", "url": "git+https://github.com/tinyfused/tinyfused.git", "directory": "blocks/piper-tts-web" },
+  "engines": { "node": ">=24" }
+}

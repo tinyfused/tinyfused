@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tinyfused"
+version = "0.0.0"
+description = "Discover and activate installed tinyfused blocks"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["tinyfused-runtime>=0.1.16,<1.0"]
+license = "MIT"
+license-files = ["LICENSE"]
+
+[project.optional-dependencies]
+metal = ["tinyfused-metal<0.2; sys_platform == 'darwin' and platform_machine == 'arm64'"]
+cuda = ["tinyfused-cuda<0.2; sys_platform == 'linux'"]
+
+[tool.uv.sources]
+tinyfused-runtime = { workspace = true }
+tinyfused-metal = { path = "../packages/tinyfused-metal" }
+tinyfused-cuda = { path = "../packages/tinyfused-cuda" }

@@ -1,0 +1,25 @@
+{
+  "name": "tinyfused",
+  "version": "0.0.0",
+  "description": "One line in your build or runtime config routes imports of @huggingface/transformers, kokoro-js, parakeet.js and @mintplex-labs/piper-tts-web to their installed @tinyfused/* drop-ins, with zero changes to application code. Vite, Rollup, esbuild, webpack / Rspack, Next.js, Node.js, Bun and import maps.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": ["./src/auto.mjs"],
+  "exports": {
+    ".": { "types": "./types/index.d.ts", "default": "./src/index.mjs" },
+    "./vite": { "types": "./types/vite.d.ts", "default": "./src/vite.mjs" },
+    "./rollup": { "types": "./types/rollup.d.ts", "default": "./src/rollup.mjs" },
+    "./esbuild": { "types": "./types/esbuild.d.ts", "default": "./src/esbuild.mjs" },
+    "./webpack": { "types": "./types/webpack.d.ts", "default": "./src/webpack.mjs" },
+    "./next": { "types": "./types/next.d.ts", "default": "./src/next.mjs" },
+    "./auto": { "types": "./types/auto.d.ts", "default": "./src/auto.mjs" },
+    "./importmap": { "types": "./types/importmap.d.ts", "default": "./src/importmap.mjs" },
+    "./package.json": "./package.json"
+  },
+  "types": "./types/index.d.ts",
+  "bin": { "tinyfused": "./src/cli.mjs" },
+  "files": ["src/", "types/", "README.md", "LICENSE"],
+  "keywords": ["tinyfused", "transformers.js", "webgpu", "vite-plugin", "esbuild-plugin", "rollup-plugin", "webpack-plugin", "nextjs", "bun", "import-map", "drop-in"],
+  "repository": { "type": "git", "url": "git+https://github.com/tinyfused/tinyfused.git", "directory": "packages/tinyfused-js" },
+  "engines": { "node": ">=20.6" }
+}

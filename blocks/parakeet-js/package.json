@@ -1,0 +1,59 @@
+{
+  "name": "@tinyfused/parakeet",
+  "version": "0.0.0",
+  "description": "Opt-in acceleration for parakeet.js: import fromHub from @tinyfused/parakeet beside your parakeet.js; every other export is your parakeet.js's own. fromHub('parakeet-tdt-0.6b-v3' | 'parakeet-tdt-0.6b-v2') on WebGPU transcribes plain utterances and returnTimestamps calls with hand-written WebGPU kernels and v3 on WASM uses SIMD position projections with the verified INT8 encoder.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./tf_parakeet.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./types/index.d.ts",
+  "files": [
+    "onnx.js",
+    "wasm/cache.js",
+    "wasm/encoder.mjs",
+    "wasm/graph.js",
+    "wasm/load.js",
+    "wasm/product.js",
+    "wasm/session.js",
+    "tf_parakeet.js",
+    "gpu_work.mjs",
+    "parakeet_version.js",
+    "parakeet_webgpu.js",
+    "transcript.js",
+    "enc_gpu.js",
+    "enc_kernels.js",
+    "dec_gpu.js",
+    "dec_kernels.js",
+    "dec_gpu_b.js",
+    "dec_kernels_b.js",
+    "types/index.d.ts",
+    "README.md",
+    "LICENSE",
+    "ATTRIBUTION.md",
+    "CHANGES.upstream.md"
+  ],
+  "peerDependencies": {
+    "parakeet.js": "1.4.4"
+  },
+  "keywords": [
+    "parakeet",
+    "asr",
+    "speech-recognition",
+    "webgpu",
+    "parakeet.js",
+    "drop-in"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tinyfused/tinyfused.git",
+    "directory": "blocks/parakeet-js"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tinyfused-cuda"
+version = "0.0.0"
+description = "Unified Bare-CUDA NVIDIA GPU inference suite (zero PyTorch/ONNX Runtime/TensorRT/nvcc CLI)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "ATTRIBUTION.md"]
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "tinyfused-runtime>=0.1.16,<1.0",
+    # The libraries load the CUDA 12 runtime, NVRTC and cuBLASLt from these
+    # wheels through $ORIGIN-relative RUNPATHs (native/cuda/build_all.sh).
+    "nvidia-cuda-runtime-cu12; sys_platform == 'linux'",
+    "nvidia-cuda-nvrtc-cu12; sys_platform == 'linux'",
+    "nvidia-cublas-cu12; sys_platform == 'linux'",
+]
+
+[project.optional-dependencies]
+packers = [
+    "safetensors>=0.4",
+    "huggingface-hub>=0.20",
+]
+vision = [
+    "pillow>=10.0",
+]
+florence2 = [
+    "pillow>=10.0",
+    "tokenizers>=0.15",
+]
+text-enc = [
+    "tokenizers>=0.15",
+]
+voice = [
+    "soundfile>=0.12",
+    "tokenizers>=0.15",
+]
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["tinyfused_cuda*"]

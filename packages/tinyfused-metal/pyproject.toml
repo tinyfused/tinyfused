@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tinyfused-metal"
+version = "0.0.0"
+description = "Unified bare-Metal Apple Silicon inference suite (zero PyTorch/MLX/ONNX Runtime)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "ATTRIBUTION.md"]
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "tinyfused-runtime>=0.1.16,<1.0",
+]
+
+[project.optional-dependencies]
+packers = [
+    "safetensors>=0.4",
+    "huggingface-hub>=0.20",
+]
+vision = [
+    "pillow>=10.0",
+]
+florence2 = [
+    "pillow>=10.0",
+    "tokenizers>=0.15",
+]
+text-enc = [
+    "tokenizers>=0.15",
+]
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["tinyfused_metal*"]

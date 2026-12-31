@@ -1,0 +1,8 @@
+# Headers and libraries that build_all.sh needs. This is the only list of them.
+nvidia-cuda-runtime-cu12
+nvidia-cuda-nvrtc-cu12
+nvidia-cublas-cu12
+nvidia-cuda-nvcc-cu12
+nvidia-cuda-cccl-cu12
+# Kokoro calls cuDNN through these headers. PyTorch 2.14.1+cu126 installs this version.
+nvidia-cudnn-cu12==9.10.2.21

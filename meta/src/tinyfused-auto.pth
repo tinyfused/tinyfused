@@ -1,0 +1,1 @@
+import os, sys; os.environ.get("TINYFUSED_AUTO") == "1" and not hasattr(sys, "_tinyfused_auto_pth") and exec('sys._tinyfused_auto_pth = True\ntry:\n import tinyfused.auto\nexcept Exception as e:\n sys.stderr.write(f"tinyfused-auto.pth: TINYFUSED_AUTO=1 but tinyfused.auto failed ({type(e).__name__}: {e}); running without it\\n")')

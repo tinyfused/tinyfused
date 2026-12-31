@@ -1,0 +1,23 @@
+{
+  "name": "@tinyfused/webgpu-core",
+  "version": "0.0.0",
+  "description": "Shared WebGPU compute core for tinyfused JS engines: WGSL generators (tiled GEMM, quantized GEMV, FlashAttention-2, norms, RoPE, SwiGLU, Winograd and vision convolutions) in f16 and f32, a single-submit runtime, and a WASM SIMD128 core with a scalar fallback.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": { "types": "./types/index.d.ts", "default": "./src/index.mjs" },
+    "./wgsl": { "types": "./types/wgsl.d.ts", "default": "./src/wgsl.mjs" },
+    "./runtime": { "types": "./types/runtime.d.ts", "default": "./src/runtime.mjs" },
+    "./wasm": { "types": "./types/wasm.d.ts", "default": "./src/wasm/simd_core.mjs" },
+    "./plan90": { "types": "./types/plan90.d.ts", "default": "./src/plan90.mjs" },
+    "./plan90/wasm": { "types": "./types/plan90_wasm.d.ts", "default": "./src/plan90_wasm.mjs" },
+    "./reference": { "types": "./types/reference.d.ts", "default": "./src/reference.mjs" },
+    "./package.json": "./package.json"
+  },
+  "types": "./types/index.d.ts",
+  "files": ["src/", "types/", "README.md", "LICENSE"],
+  "keywords": ["tinyfused", "webgpu", "wgsl", "flash-attention", "gemm", "gemv", "quantization", "winograd", "wasm", "simd"],
+  "repository": { "type": "git", "url": "git+https://github.com/tinyfused/tinyfused.git", "directory": "packages/tinyfused-webgpu-core" },
+  "engines": { "node": ">=20.6" }
+}
