@@ -323,6 +323,9 @@ after generation. Explicit installation still offers the lazy model.
 - An older library version than the ones in the [table](README.md#supported-libraries-and-models) keeps stock behavior. A newer one is [compared first](../../docs/getting-started.md#library-versions-that-were-not-tested).
 - Calls on one native handle run sequentially. For parallel execution, create one model per thread. Using a handle after `close()` raises `RuntimeError`.
 - A wait for the whole device, such as `torch.cuda.synchronize()`, ends a CUDA graph capture of another thread, so that call can fail, and CUDA itself can crash the process when the two meet. Entering `torch.cuda.graph(...)` waits like that too. While other threads may call an engine with a new input shape, wait for a stream instead, for example with `torch.cuda.current_stream().synchronize()`, and record your own graphs before those threads start.
+- FP16 kernels also answer for text encoders loaded in FP32. The largest difference was in the pooled vector of ALBERT: on 32 sentences the median was 0.17% and the worst 0.53%, against 0.42% and 1.4% for the original in FP16. `TINYFUSED_DISABLE=text_enc` keeps all text encoders on the original.
+- DeBERTa gives other values than the original at padding positions. Its FP16 model runs the original on a Transformers version that was not tested, because the original itself is 4–5% from FP32 in FP16.
+- On an RTX PRO 6000 Blackwell, 12 of 5,121 tests of an earlier build missed their accuracy or agreement limit, for example 0.307% against 0.300% for the Whisper large-v3 encoder.
 - Multi-speaker Piper voices are refused (no speaker conditioning in the native engine).
 - The first call compiles kernels for the GPU and caches them in `TF_CUDA_CACHE_DIR`. On an A10G with an empty cache, Chronos-Bolt Small adds 1.4 s to the first forecast
   of one series, 2.1 s for two and 4.6 s for three or four. Creating RF-DETR takes 5.5 s. The first RF-DETR call in each

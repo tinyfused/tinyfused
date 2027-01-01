@@ -518,24 +518,35 @@ struct WhisperEngine {
         MTLResourceOptions priv = MTLResourceStorageModePrivate;
         MTLResourceOptions shrd = MTLResourceStorageModeShared;
 
-        b_mel_pmax = [ctx.device newBufferWithLength:256 * 4 options:priv];
-        b_mel_gmax = [ctx.device newBufferWithLength:16 options:priv];
-        b_mel_ext  = [ctx.device newBufferWithLength:(size_t)n_mels * T2 * 4 options:shrd];
+        bool full = false;
+        auto make = [&](size_t bytes, MTLResourceOptions options) {
+            id<MTLBuffer> made = [ctx.device newBufferWithLength:bytes options:options];
+            full = full || !made;
+            return made;
+        };
+        auto made_all = [&] {
+            if (full) g_last_error = "No memory for the buffers of Whisper";
+            return !full;
+        };
+        b_mel_pmax = make(256 * 4, priv);
+        b_mel_gmax = make(16, priv);
+        b_mel_ext  = make((size_t)n_mels * T2 * 4, shrd);
 
-        b_col1      = [ctx.device newBufferWithLength:(size_t)T2 * (3 * n_mels) * 2 options:priv];
-        b_conv1_out = [ctx.device newBufferWithLength:(size_t)T2 * D * 2 options:priv];
-        b_col2      = [ctx.device newBufferWithLength:(size_t)T  * (3 * D) * 2 options:priv];
-        b_conv2_out = [ctx.device newBufferWithLength:(size_t)T  * D * 2 options:priv];
-        b_res       = [ctx.device newBufferWithLength:(size_t)T  * D * 4 options:priv];
-        b_xnorm     = [ctx.device newBufferWithLength:(size_t)T  * D * 2 options:priv];
-        b_ff        = [ctx.device newBufferWithLength:(size_t)T  * std::max(3 * D, d_ff) * 2 options:priv];
-        b_enc_Q     = [ctx.device newBufferWithLength:(size_t)H * T * Dh * 2 options:priv];
-        b_enc_K     = [ctx.device newBufferWithLength:(size_t)H * T * Dh * 2 options:priv];
-        b_enc_V     = [ctx.device newBufferWithLength:(size_t)H * T * Dh * 2 options:priv];
-        b_attn_out  = [ctx.device newBufferWithLength:(size_t)T * D * 2 options:priv];
-        b_enc_out   = [ctx.device newBufferWithLength:(size_t)T * D * 2 options:priv];
+        b_col1      = make((size_t)T2 * (3 * n_mels) * 2, priv);
+        b_conv1_out = make((size_t)T2 * D * 2, priv);
+        b_col2      = make((size_t)T  * (3 * D) * 2, priv);
+        b_conv2_out = make((size_t)T  * D * 2, priv);
+        b_res       = make((size_t)T  * D * 4, priv);
+        b_xnorm     = make((size_t)T  * D * 2, priv);
+        b_ff        = make((size_t)T  * std::max(3 * D, d_ff) * 2, priv);
+        b_enc_Q     = make((size_t)H * T * Dh * 2, priv);
+        b_enc_K     = make((size_t)H * T * Dh * 2, priv);
+        b_enc_V     = make((size_t)H * T * Dh * 2, priv);
+        b_attn_out  = make((size_t)T * D * 2, priv);
+        b_enc_out   = make((size_t)T * D * 2, priv);
 
-        // Wrap scratch MPSMatrices
+        // Wrap scratch MPSMatrices. They end the program on a buffer that is nil.
+        if (!made_all()) return false;
         m_col1      = wrap_buf(b_col1,      0, T2, 3 * n_mels, MPSDataTypeFloat16);
         m_conv1_out = wrap_buf(b_conv1_out, 0, T2, D,          MPSDataTypeFloat16);
         m_col2      = wrap_buf(b_col2,      0, T,  3 * D,      MPSDataTypeFloat16);
@@ -552,46 +563,59 @@ struct WhisperEngine {
         xkv_f16_layer_bytes = (size_t)H * T * Dh * 2;
         xkv_q8_layer_bytes  = (size_t)H * T * Dh;
         xkv_s8_layer_bytes  = (size_t)H * T * 2 * 2;
-        b_xK_f16 = [ctx.device newBufferWithLength:(size_t)n_dec * xkv_f16_layer_bytes options:priv];
-        b_xV_f16 = [ctx.device newBufferWithLength:(size_t)n_dec * xkv_f16_layer_bytes options:priv];
-        b_xK_q8  = [ctx.device newBufferWithLength:(size_t)n_dec * xkv_q8_layer_bytes  options:priv];
-        b_xK_s8  = [ctx.device newBufferWithLength:(size_t)n_dec * xkv_s8_layer_bytes  options:priv];
-        b_xV_q8  = [ctx.device newBufferWithLength:(size_t)n_dec * xkv_q8_layer_bytes  options:priv];
-        b_xV_s8  = [ctx.device newBufferWithLength:(size_t)n_dec * xkv_s8_layer_bytes  options:priv];
+        b_xK_f16 = make((size_t)n_dec * xkv_f16_layer_bytes, priv);
+        b_xV_f16 = make((size_t)n_dec * xkv_f16_layer_bytes, priv);
+        b_xK_q8  = make((size_t)n_dec * xkv_q8_layer_bytes, priv);
+        b_xK_s8  = make((size_t)n_dec * xkv_s8_layer_bytes, priv);
+        b_xV_q8  = make((size_t)n_dec * xkv_q8_layer_bytes, priv);
+        b_xV_s8  = make((size_t)n_dec * xkv_s8_layer_bytes, priv);
 
         // Decoder self-attn KV cache & activations
         self_kv_layer_bytes = (size_t)kMaxBeams * H * kMaxDecCtx * Dh * 2;
-        b_self_K = [ctx.device newBufferWithLength:(size_t)n_dec * self_kv_layer_bytes options:priv];
-        b_self_V = [ctx.device newBufferWithLength:(size_t)n_dec * self_kv_layer_bytes options:priv];
+        b_self_K = make((size_t)n_dec * self_kv_layer_bytes, priv);
+        b_self_V = make((size_t)n_dec * self_kv_layer_bytes, priv);
 
-        b_dec_res    = [ctx.device newBufferWithLength:(size_t)kMaxDecCtx * D * 4 options:priv];
-        b_dec_norm   = [ctx.device newBufferWithLength:(size_t)kMaxDecCtx * D * 4 options:priv];
-        b_dec_q      = [ctx.device newBufferWithLength:(size_t)kMaxDecCtx * D * 4 options:priv];
-        b_dec_attn   = [ctx.device newBufferWithLength:(size_t)kMaxDecCtx * D * 4 options:priv];
-        b_dec_ff     = [ctx.device newBufferWithLength:(size_t)kMaxDecCtx * d_ff * 4 options:priv];
-        b_xattn_part = [ctx.device newBufferWithLength:(size_t)kMaxDecCtx * H * kXAttnSplit * 66 * 4 options:priv];
-        b_logits     = [ctx.device newBufferWithLength:(size_t)kMaxBeams * vocab * 4 options:priv];
-        b_sot_logits = [ctx.device newBufferWithLength:(size_t)vocab * 4 options:priv];
-        b_cand_lp    = [ctx.device newBufferWithLength:(size_t)kMaxBeams * 16 * 4 options:priv];
-        b_cand_tok   = [ctx.device newBufferWithLength:(size_t)kMaxBeams * 16 * 4 options:priv];
+        b_dec_res    = make((size_t)kMaxDecCtx * D * 4, priv);
+        b_dec_norm   = make((size_t)kMaxDecCtx * D * 4, priv);
+        b_dec_q      = make((size_t)kMaxDecCtx * D * 4, priv);
+        b_dec_attn   = make((size_t)kMaxDecCtx * D * 4, priv);
+        b_dec_ff     = make((size_t)kMaxDecCtx * d_ff * 4, priv);
+        b_xattn_part = make((size_t)kMaxDecCtx * H * kXAttnSplit * 66 * 4, priv);
+        b_logits     = make((size_t)kMaxBeams * vocab * 4, priv);
+        b_sot_logits = make((size_t)vocab * 4, priv);
+        b_cand_lp    = make((size_t)kMaxBeams * 16 * 4, priv);
+        b_cand_tok   = make((size_t)kMaxBeams * 16 * 4, priv);
 
-        b_state     = [ctx.device newBufferWithLength:sizeof(DecState) options:shrd];
-        b_prompt    = [ctx.device newBufferWithLength:(size_t)kMaxDecCtx * 4 options:shrd];
-        b_sup_mask  = [ctx.device newBufferWithLength:(size_t)vocab options:shrd];
-        b_no_speech = [ctx.device newBufferWithLength:16 options:shrd];
+        b_state     = make(sizeof(DecState), shrd);
+        b_prompt    = make((size_t)kMaxDecCtx * 4, shrd);
+        b_sup_mask  = make((size_t)vocab, shrd);
+        b_no_speech = make(16, shrd);
 
-        return true;
+        return made_all();
     }
 
-    void ensure_mel_capacity(int n_samples, int n_frames) {
+    // False with g_last_error set if there is no memory for it. The next call starts again then.
+    bool ensure_mel_capacity(int n_samples, int n_frames) {
         if (n_samples > cap_audio) {
             cap_audio = std::max(n_samples, std::max(480000, cap_audio * 2));
             b_audio = [ctx.device newBufferWithLength:(size_t)cap_audio * 4 options:MTLResourceStorageModeShared];
+            if (!b_audio) cap_audio = 0;
         }
         if (n_frames > cap_mel_frames) {
             cap_mel_frames = std::max(n_frames, std::max(6000, cap_mel_frames * 2));
+            last_mel_frames = 0;
             b_mel_full = [ctx.device newBufferWithLength:(size_t)n_mels * cap_mel_frames * 4 options:MTLResourceStorageModePrivate];
+            if (!b_mel_full) cap_mel_frames = 0;
         }
+        if (!b_audio || !b_mel_full) g_last_error = "No memory for the sound and its spectrogram";
+        return b_audio && b_mel_full;
+    }
+
+    // A buffer that the host reads, or nil with g_last_error set.
+    id<MTLBuffer> make_staging(size_t bytes) {
+        id<MTLBuffer> made = [ctx.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+        if (!made) g_last_error = "No memory for a copy of the result";
+        return made;
     }
 
     int compute_mel(const float* audio, int n_samples, int pad_mode, float* out_mel_host, double* out_ms) {
@@ -599,7 +623,9 @@ struct WhisperEngine {
             auto t0 = std::chrono::steady_clock::now();
             int right_pad = (pad_mode == 0) ? 480000 : 160;
             int n_frames  = (n_samples + right_pad) / 160;
-            ensure_mel_capacity(std::max(1, n_samples), std::max(1, n_frames));
+            if (!ensure_mel_capacity(std::max(1, n_samples), std::max(1, n_frames))) return -1;
+            id<MTLBuffer> staging = nil;
+            if (out_mel_host && !(staging = make_staging((size_t)n_mels * n_frames * 4))) return -1;
             if (n_samples > 0) memcpy(b_audio.contents, audio, (size_t)n_samples * 4);
             last_mel_frames = n_frames;
 
@@ -641,9 +667,7 @@ struct WhisperEngine {
 
             [enc endEncoding];
 
-            id<MTLBuffer> staging = nil;
             if (out_mel_host) {
-                staging = [ctx.device newBufferWithLength:(size_t)total_elems * 4 options:MTLResourceStorageModeShared];
                 id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
                 [blit copyFromBuffer:b_mel_full sourceOffset:0 toBuffer:staging destinationOffset:0 size:(size_t)total_elems * 4];
                 [blit endEncoding];
@@ -690,6 +714,8 @@ struct WhisperEngine {
             auto t0 = std::chrono::steady_clock::now();
             int T2 = n_audio_ctx * 2; // 3000
             int T  = n_audio_ctx;     // 1500
+            id<MTLBuffer> enc_staging = nil;
+            if (out_enc_host && !(enc_staging = make_staging((size_t)T * D * 2))) return -1;
 
             id<MTLBuffer> mel_src = b_mel_full;
             Im2ColMelParams im1 {};
@@ -909,9 +935,7 @@ struct WhisperEngine {
             [enc endEncoding];
 
             // Optional parity copy of encoder output [1500, D] fp16 -> host fp32
-            id<MTLBuffer> enc_staging = nil;
             if (out_enc_host) {
-                enc_staging = [ctx.device newBufferWithLength:(size_t)T * D * 2 options:MTLResourceStorageModeShared];
                 id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
                 [blit copyFromBuffer:b_enc_out sourceOffset:0 toBuffer:enc_staging destinationOffset:0 size:(size_t)T * D * 2];
                 [blit endEncoding];
@@ -1428,6 +1452,8 @@ struct WhisperEngine {
         @autoreleasepool {
             if (dec_qmode == 0 || logits_qmode == 0) ensure_bf12_packed();
             ((int*)b_prompt.contents)[0] = sot_id;
+            id<MTLBuffer> staging = make_staging((size_t)vocab * 4);
+            if (!staging) return -1;
             id<MTLCommandBuffer> cb = [ctx.queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
 
@@ -1438,7 +1464,6 @@ struct WhisperEngine {
                 vocab, D, 1, 1, 0, 0);
             [enc endEncoding];
 
-            id<MTLBuffer> staging = [ctx.device newBufferWithLength:(size_t)vocab * 4 options:MTLResourceStorageModeShared];
             id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
             [blit copyFromBuffer:b_sot_logits sourceOffset:0 toBuffer:staging destinationOffset:0 size:(size_t)vocab * 4];
             [blit endEncoding];
@@ -1536,9 +1561,7 @@ struct WhisperEngine {
             FilterParams fp { vocab };
 
             id<MTLBuffer> first_logits_staging = nil;
-            if (out_first_logits_host) {
-                first_logits_staging = [ctx.device newBufferWithLength:(size_t)vocab * 4 options:MTLResourceStorageModeShared];
-            }
+            if (out_first_logits_host && !(first_logits_staging = make_staging((size_t)vocab * 4))) return -1;
 
             {
                 id<MTLCommandBuffer> cb = [ctx.queue commandBuffer];

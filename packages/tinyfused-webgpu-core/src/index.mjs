@@ -11,4 +11,3 @@ export * from './wgsl/vision_conv.mjs';
 export * from './wgsl/fusion.mjs';
 export * from './wgsl/plan90_ops.mjs';
 export * from './wasm/simd_core.mjs';
-export * from './plan90.mjs';

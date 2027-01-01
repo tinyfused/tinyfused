@@ -1,4 +1,4 @@
-// tinyfused Whisper family on WebGPU — TEMPLATED dev entry (E478): any onnx-community Whisper export with 80 mel bins
+// tinyfused Whisper family on WebGPU — TEMPLATED dev entry: any onnx-community Whisper export with 80 mel bins
 // and D ≤ 1024 (tiny / base / small / medium and their .en variants). fp32 files from `main` (dev; pinned f16 files per
 // member come later, as f16w_multi.js did for tiny).
 // SPDX-License-Identifier: MIT
@@ -27,7 +27,7 @@ export async function createWhisperT(opts = {}) {
     device = await adapter.requestDevice({ requiredFeatures: ['shader-f16'], requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize } });
   }
   const model = opts.model; if (!model) throw new Error('createWhisperT: opts.model is required');
-  // E494: opts.weights 'f16' = the pinned published fp16 files (f16w_t.js; fallback to fp32 on any guard failure)
+  // opts.weights 'f16' = the pinned published fp16 files (f16w_t.js; fallback to fp32 on any guard failure)
   const useF16 = opts.weights === 'f16' && PINS[model];
   const rev = opts.rev || (PINS[model] ? PINS[model].rev : 'main');   // pinned members read the pinned revision for fp32 too
   const R = `https://huggingface.co/${model}/resolve/${rev}/`;
@@ -57,7 +57,7 @@ export async function createWhisperT(opts = {}) {
   const firstFree = multi ? 4 : 2;
   const mel = createMel(device, { window: opts.window, melFilters: opts.melFilters });
   const E = createEncoderT(device, encW, { arm: opts.encArm || 'H16' });
-  const dec = createDecoderT(device, decW, { NC: 16, gen, fuseLN: true, fusePick: true, screen8: opts.screen8 !== false /* E484 KEPT (bitwise picks) */, fuseCC: !!opts.fuseCC, V, firstFree });
+  const dec = createDecoderT(device, decW, { NC: 16, gen, fuseLN: true, fusePick: true, screen8: opts.screen8 !== false /* KEPT (bitwise picks) */, fuseCC: !!opts.fuseCC, V, firstFree });
   const detok = makeDetokenizer(tokJson);
   const rb = (bytes) => device.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   const rbSt = rb(16), rbIds = rb(MAXT * 4);
@@ -73,9 +73,9 @@ export async function createWhisperT(opts = {}) {
     const prefix = prefixFor(o.language, o.task);
     dec.reset(prefix, prefix.length);
     const enc = device.createCommandEncoder(); const { out } = mel.encode(pcm, enc); dec.crossKV(enc, E.encode(out, enc));
-    // E487 (L2) schedule: first round k0 steps, then k; spec = submit the next round before waiting on the state
+    // (L2) schedule: first round k0 steps, then k; spec = submit the next round before waiting on the state
     // (finished steps are gated no-ops, so outputs are identical; only GPU idle time / wasted steps change).
-    const { k0 = 8, k = 8, spec = true } = o.sched || {};   // E487: spec KEPT (EN −4.6 %, DE −8.3 %, outputs identical)
+    const { k0 = 8, k = 8, spec = true } = o.sched || {};   // spec KEPT (EN −4.6 %, DE −8.3 %, outputs identical)
     work.submit(() => [enc.finish(), ...dec.stepCBs(k0, 4)]);
     if (spec) {   // depth-2: the state copy of round r is awaited while round r + 1 already runs
       const q = [copySt(work, 0)]; let slot = 1, rounds = 1;
@@ -95,7 +95,7 @@ export async function createWhisperT(opts = {}) {
     const ids = await readIds(work, st[0] + 1);
     return { text: detok(ids), ids, rounds };
   }
-  // dev profiling (E480): the same work as run(), with a wait after the encoder submit → { encMs, decMs, tokens, rounds }
+  // dev profiling: the same work as run, with a wait after the encoder submit → { encMs, decMs, tokens, rounds }
   async function profile(pcm, o = {}) {
     const work = gpuWork(device);
     const prefix = prefixFor(o.language, o.task); dec.reset(prefix, prefix.length);
@@ -108,7 +108,7 @@ export async function createWhisperT(opts = {}) {
     const ids = await readIds(work, st[0] + 1); const t3 = performance.now();
     return { encMs: t2 - t1, decMs: t3 - t2, tokens: st[2], rounds, text: detok(ids) };
   }
-  // dev probe (E483): one decoder step per submit; after each step read the final-LN hidden state A.hn (the logits
+  // dev probe: one decoder step per submit; after each step read the final-LN hidden state A.hn (the logits
   // input) and st → { hs: [Float32Array(D)], ids }. Same kernels as run(); only the submit granularity differs.
   const rbH = rb(dec.D * 4);
   async function trace(pcm, o = {}) {
@@ -128,5 +128,5 @@ export async function createWhisperT(opts = {}) {
   let chain = Promise.resolve();
   function transcribe(pcm, o) { const p = chain.then(() => run(pcm, o)); chain = p.catch(() => {}); return p; }
   await transcribe(new Float32Array(16000));
-  return { transcribe, profile, trace, _dev: { D: decW.D, gen, firstFree, dec, packMs: dec.packMs, enc: E, mel } /* fp32 E table no longer kept (−106 MB JS heap); l3probe.js E483 needed it */, detok, device, loadMs: performance.now() - t0, encArm: E.arm, weightsInfo, V, model, multi };
+  return { transcribe, profile, trace, _dev: { D: decW.D, gen, firstFree, dec, packMs: dec.packMs, enc: E, mel } /* fp32 E table no longer kept (−106 MB JS heap); l3probe.js needed it */, detok, device, loadMs: performance.now() - t0, encArm: E.arm, weightsInfo, V, model, multi };
 }

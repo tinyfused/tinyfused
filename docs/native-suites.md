@@ -23,6 +23,18 @@ call is unsupported, the original library runs. The loading message or
 The FP16 kernel can differ from FP32 by more than 2e-3, so the default FP32
 model uses the original library. CUDA has no such restriction.
 
+For example, load a reranker on Apple Silicon in half precision.
+
+```python
+import tinyfused.auto
+import torch
+from sentence_transformers import CrossEncoder
+
+model = CrossEncoder(
+    "cross-encoder/ms-marco-MiniLM-L6-v2", model_kwargs={"dtype": torch.float16}
+)
+```
+
 | Setting | Accelerated | Runs the original |
 |---|---|---|
 | Model class | `SentenceTransformer`, `CrossEncoder` | Subclasses |
@@ -189,3 +201,136 @@ such as Qwen3.5-9B, have a separate `lm_head.weight`. The packer rejects them
 even if `config.json` indicates tied weights. Avoid existing packs of these
 models because they can silently produce logits from the wrong head.
 OvisOCR3, MiniCPM-OCR-1.0 and surya-ocr-2.5 have no separate head.
+
+## Library versions that were not tested
+
+Most engines can try a version newer than the latest tested one. Transformers and
+Sentence Transformers can also qualify for this check when the version is later than
+the oldest tested version or shares the latest tested major version. Other releases
+use the original library. Some engines support only one specific release.
+
+For an eligible untested version, TinyFused compares outputs before switching to the accelerated path.
+
+- It counts per loaded model and accelerated method, and only in the running process.
+  Nothing is written to disk, so every new process and every newly loaded model starts again.
+- In the first three calls the kernels and the original both run. You get the answer of
+  the original, and the call counts as `compared`. These calls take longer than usual.
+- The numbers have to be close, and class or token scores have to choose the same. TinyFused checks the best
+  choice in each row. Lower ranks may still differ.
+- After three successful comparisons the kernels run alone. An input more than twice as large as
+  these is compared too, and new weights in the model start the comparison again.
+- After a difference or an error the original keeps this method of this model, with a
+  `TinyfusedFallbackWarning` that gives the reason.
+- A call that cannot run twice gets the original every time. Such a call changes its
+  arguments, as one with a cache or a streamer does, or it draws random numbers, as most
+  speech synthesis does.
+- openai-whisper, faster-whisper, Moonshine, rembg, LoudKit and Cohere Transcribe have no
+  comparison, so an untested release of their library runs the original.
+
+These comparisons cover only the inputs you supply. Use a tested version for reproducible results.
+The faster ways through whole lists of texts and images stay off on an untested release.
+An untested PyTorch, or Transformers below another library, is only reported by `doctor`
+for most engines.
+
+## Where the original library gives another result
+
+The tested versions include old ones with faults of their own. There a result of TinyFused can
+differ from that of the original:
+
+- Transformers 4.49.0 lets padding into the shorter texts of a batch in T5, FLAN-T5, mT5, UMT5,
+  BART and Marian, so such a text can come out wrong. TinyFused gives each text the result that it
+  has alone. Transformers 4.57.6 gives this result too.
+- PyTorch 2.7 and 2.8 on a Mac compute DINOv2 and the timestamps of Whisper wrongly in FP16, and
+  Whisper can stop responding there, also without TinyFused. Use a newer PyTorch or FP32.
+
+In every version, mDeBERTa gives other numbers at the padding positions. Leave these out, as
+pooling does. The values of the real tokens agree.
+
+## Unsupported Python calls
+
+Unsupported options can include `output_attentions=True`, `output_hidden_states=True`,
+`use_cache=True` where a hook has no cache, and beam search on a greedy-only model.
+Training mode, nonfinite inputs, gradients and modified weights can also cause a fallback.
+Check `last_fallback_reason` on the model’s `tinyfused` record and look for a
+`TinyfusedFallbackWarning`.
+
+- **T5 and BART.** `generate()` is accelerated for models in FP32 and FP16. The encoder on
+  its own is accelerated only for a model in FP16. A whole decoder pass, `model(...)`
+  with decoder tokens, runs in the original, because the original in FP16 can be closer
+  to FP32. The exceptions are mT5 and UMT5 on CUDA, whose kernels compute in FP32. They
+  need a model in FP16 and `use_cache=False` for this pass. UMT5 for generation on a Mac
+  and mBART everywhere run in the original.
+- **Ties in FP16.** In FP16, T5, BART and UMT5 can choose another token than the library where
+  two tokens score almost the same. Both are FP16 results. Use FP32 to compare texts.
+- **Models that need FP16.** The hooks for ResNet, ConvNeXt, EfficientNet, Swin and
+  SegFormer take only a model in FP16. The fallback reason says so.
+
+## One switch for the whole process
+
+`install()` and `uninstall()` replace methods of the original libraries for the whole
+process, including models already in memory. Categories are names for groups
+of engines, and engines can belong to several groups. Both `embeddings` and `rerank` use
+`text_enc`. This example switches off both categories.
+
+```python
+import tinyfused
+
+tinyfused.install("embeddings")
+tinyfused.install("rerank")
+tinyfused.uninstall("rerank")
+```
+
+Activate TinyFused once in your application entry point. A library
+should leave this to the application that uses it. `tinyfused.uninstall()` without a name
+gives back the original methods of all engines, including models already in memory.
+
+`TINYFUSED_DISABLE` is read when the hooks are installed and again in every routed call.
+It works before the import and at run time, with
+`os.environ["TINYFUSED_DISABLE"] = "1"`. Choose a value below.
+
+| Value | Effect |
+| --- | --- |
+| unset, empty, `0`, `false`, `no`, `off` | Allow acceleration on supported calls. |
+| `1`, `true`, `yes`, `on`, `all`, `*` | Use the original library for every call. |
+| `vit,text_enc` | These blocks or engines are off. Separate the names with commas. |
+
+Upper and lower case do not matter for the words. An invalid value stops
+`import tinyfused.auto` with an error. Set later, it sends the routed calls to the original, and
+`doctor` reports the problem without printing the value.
+
+## Gradients and changed weights
+
+Plain calls without `torch.no_grad()` run on the kernels too, for the text, photo and
+sound encoders and for T5 and BART. If you request a gradient, PyTorch
+runs the original model again on the same inputs and returns the gradient of the original.
+That second run is not in the counters. Once somebody has asked for a gradient, the later
+calls that record gradients go to the original.
+
+Some changes are not noticed, because PyTorch leaves no trace of them. Do not
+write to a weight through `weight.data` between two calls of an accelerated model, and do
+not change an input through `.data` between a call and its `backward()`. Use an ordinary
+in-place operation under `torch.no_grad()` instead, which TinyFused does see. Weights that
+were created under `torch.inference_mode()` count no writes either: reload such a model
+after you change it. Reload M2M100, Moonshine, Parakeet, Chatterbox and Qwen3-TTS after a
+change of a buffer that `state_dict()` does not hold.
+
+`torch.__future__.set_swap_module_params_on_conversion(True)` does not work with an
+accelerated model: PyTorch then refuses `model.half()` and similar calls.
+
+## When the device is full
+
+If an engine finds no memory, the call goes to the original library, which may need less.
+If the original has no room either, you get its own error. A Transformers model can stay with
+the original after that. In speech and other models that draw random numbers, the original
+draws new ones, so a seeded result can differ from that of a run with free memory.
+Arguments that a call uses up, such as an iterator, cannot be given a second time. Such a
+call raises `TinyfusedError`. Metal also refuses a single buffer above the size limit of the
+GPU, about 21 GB on an M3 Pro with 36 GB, however much memory is free. That counts as no
+memory too.
+KittenTTS on a Mac uses Apple's MPSGraph for a part of its work. If macOS refuses a buffer
+that MPSGraph makes for itself, the process can end.
+
+An accelerated openai-whisper model holds the weights of the kernels, and loads the original
+as well when a call goes to it. On a nearly full card, such a call can run out of memory where
+openai-whisper alone fits. Forward hooks and global PyTorch hooks receive that original model,
+not the object that `whisper.load_model` returned.

@@ -12,7 +12,7 @@ const lr = (pre, e) => (pre === undefined ? e : `max(${e}, ${e} * ${pre.toFixed(
 
 // conv1d as implicit GEMM (tile TMH × TNW, BK 32, r4 × RN) + bias (+ R1 + R2) · scale; Y rows t ≥ T are 0.
 // Y[OFF + t, co] = scale · (bias[co] + Σ_tap Σ_c pre(X[OFF − P + t + tap·D, c]) · W[tap·Cin + c, co] + R1 + R2).
-// E403 options (defaults = E402 code, unchanged): xs / xo = input row stride / column offset in vec4 units (default
+// options (defaults = code, unchanged): xs / xo = input row stride / column offset in vec4 units (default
 // CIN / 4, 0); gate = WN epilogue: weight columns interleaved per 64-tile ([a 32 | b 32]), the thread's two col-quads
 // c0 / c1 are a / b of the same channels → Y = tanh(a) · sigmoid(b), COUT / 2 channels, row stride ys, offset yo (vec4).
 function splitKReduce(RM, CG) {
@@ -30,7 +30,7 @@ function validateSplitK(o, TMH, TNW, BK) {
 
 export function conv(o) {
   if (!o.ksplit || o.ksplit === 1) return conv1(o);
-  // E417 in-workgroup split-K by 2: two thread groups per tile take alternate BK chunks (own As / Bs halves), half 1
+  // in-workgroup split-K by 2: two thread groups per tile take alternate BK chunks (own As / Bs halves), half 1
   // hands its accumulators to half 0 through As (reused, 1024 vec4 = 64 × 64 f32) and half 0 runs the epilogue.
   const k = conv1({ ...o, ksplit: 1 }); const { threads, TMH, TNW } = k; const BK = 32;
   validateSplitK(o, TMH, TNW, BK);

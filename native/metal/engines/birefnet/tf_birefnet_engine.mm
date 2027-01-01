@@ -1194,8 +1194,10 @@ void* tf_bf_create(const char* birefnet_msl_path, const char* tfw_path) {
         tfmetal::save_archive(eng->ctx);
 
         id<MTLDevice> dev = eng->ctx.device;
-        auto mkS = [&](size_t bytes) { return [dev newBufferWithLength:bytes options:MTLResourceStorageModeShared]; };
-        auto mkP = [&](size_t bytes) { return [dev newBufferWithLength:bytes options:MTLResourceStorageModePrivate]; };
+        bool full = false;
+        auto kept = [&](id<MTLBuffer> made) { full = full || !made; return made; };
+        auto mkS = [&](size_t bytes) { return kept([dev newBufferWithLength:bytes options:MTLResourceStorageModeShared]); };
+        auto mkP = [&](size_t bytes) { return kept([dev newBufferWithLength:bytes options:MTLResourceStorageModePrivate]); };
 
         eng->b_io_nchw    = mkS((size_t)3 * 1024 * 1024 * 4);
         eng->b_io_u8      = mkS((size_t)3 * 1024 * 1024);
@@ -1224,6 +1226,11 @@ void* tf_bf_create(const char* birefnet_msl_path, const char* tfw_path) {
         eng->b_tg_min     = mkP(256 * 4);
         eng->b_tg_max     = mkP(256 * 4);
         eng->b_mm         = mkP(16);
+        if (full) {
+            g_last_error = "No memory for the buffers of BiRefNet";
+            tf_bf_destroy(eng);
+            return nullptr;
+        }
 
         if (!eng->missing_key.empty()) {
 
@@ -1354,6 +1361,7 @@ int tf_bf_test_dcnv2(
         id<MTLBuffer> bb = [dev newBufferWithLength:256 * 4 options:MTLResourceStorageModeShared];
         id<MTLBuffer> by = [dev newBufferWithLength:(size_t)M * 256 * 2 options:MTLResourceStorageModeShared];
 
+        if (!bx || !bo || !bm || !bw || !bb || !by) { g_last_error = "No memory for the deformable convolution"; return -1; }
         memcpy([bo contents], off_f32, (size_t)M * 2 * K * 4);
         memcpy([bm contents], mod_f32, (size_t)M * K * 4);
         memcpy([bb contents], bias_f32, 256 * 4);

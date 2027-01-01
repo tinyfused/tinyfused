@@ -1,8 +1,8 @@
-// E279: fwd4_wat.js (attention as R5 × C4 GEMM tiles) + fwd3's LayerNorm, PARAMETRISED by the model widths
+// fwd4_wat.js (attention as R5 × C4 GEMM tiles) + fwd3's LayerNorm, PARAMETRISED by the model widths
 // SPDX-License-Identifier: MIT
 // { H (hidden), DH (head size, multiple of 16), SM (max keys per sequence: 256 or 512 → scratch layout) }.
 // The GEMMs are fwd3's (widths come from the job). For H 384 / DH 32 the emitted text must be byte-identical to
-// fwd4.forwardWat(pages, fma, shared, SM === 512) (E279 step 1 checks this), so MiniLM / bge-small / e5 are untouched.
+// fwd4.forwardWat(pages, fma, shared, SM === 512) (step 1 checks this), so MiniLM / bge-small / e5 are untouched.
 // Layout per head unit (scratch slot): KT = Kᵀ d-major [DH][S16], VC = V per key [S][DH], SC = 5 score rows [5][S16],
 // SCT = Pᵀ [S][5], INV[5]. VC = DH·SM·4, SC = VC + SM·DH·4, SCT = SC + 5·SM·4, INV = SCT + 20·SM (= fwd4's two layouts).
 import { gemm, HSUM, EXP4, EXPZ, GELU4 } from './fwd3_wat.js';

@@ -3,7 +3,7 @@
 // Expose intermediate tensors of an ONNX model as extra graph outputs by editing the protobuf bytes.
 // ModelProto.graph = field 7 (len-delimited); GraphProto.node = 1, initializer = 5, input = 11, output = 12;
 // NodeProto: input 1, output 2, name 3, op_type 4, attribute 5; ValueInfoProto: name 1, type 2.
-// E191: opt-in f16-file hook (null = unchanged behaviour). Set F16.hook = makeHook('enc' | 'dec') from f16_weights.js
+// opt-in f16-file hook (null = unchanged behaviour). Set F16.hook = makeHook('enc' | 'dec') from f16_weights.js
 // around one loadEncoderWeights / loadDecoderWeights call, then reset it to null.
 export const F16 = { hook: null };
 // f16 bit pattern -> f32 value, for all 65536 patterns; built once and shared by the f16 weight loaders (f16_weights.js,
@@ -39,7 +39,7 @@ export function readInitializers(buf, names) {
     });
     if (want && !want.has(name)) return;
     const [rs, re] = raw || fd || [0, 0]; const bytes = b.slice(rs, re).buffer;
-    if (type === 10 && F16.hook) { out[name] = { dims, type: 1, data: F16.hook.decode(name, new Uint16Array(bytes)) }; return; }   // E191 f16 files
+    if (type === 10 && F16.hook) { out[name] = { dims, type: 1, data: F16.hook.decode(name, new Uint16Array(bytes)) }; return; }   // f16 files
     out[name] = { dims, type, data: type === 1 ? new Float32Array(bytes) : type === 10 ? new Uint16Array(bytes) : type === 7 ? new BigInt64Array(bytes) : new Uint8Array(bytes) };
   });
   return out;

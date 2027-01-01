@@ -1,4 +1,4 @@
-// tf_sam_post.js — GPU SamProcessor.post_process_masks for the SlimSAM 0.3 drop-in (E751). MIT.
+// tf_sam_post.js — GPU SamProcessor.post_process_masks for the SlimSAM 0.3 drop-in. MIT.
 // SPDX-License-Identifier: MIT
 // Reproduces transformers.js 4.3.2: interpolate_4d(masks[i], bilinear, pad_size 1024 × 1024) → crop to
 // reshaped_input_size → interpolate_4d(bilinear, original_size) → binarize (> mask_threshold 0) → Tensor 'bool'.
@@ -6,7 +6,7 @@
 // CPU kernel: x_in = clamp((x + 0.5) / (out / in) - 0.5, 0, in - 1); x1 = floor, x2 = min(x1 + 1, in - 1);
 // d1 = |x_in − x1|, d2 = |x_in − x2| (0.5 / 0.5 when x1 == x2); y = d2x·d2y·X11 + d1x·d2y·X21 + d2x·d1y·X12 + d1x·d1y·X22.
 // Both stages are fused per output pixel (stage-1 values recomputed at the 4 stage-2 taps). Float rounding can differ
-// from ORT's (WGSL division ≤ 2.5 ulp, possible FMA contraction) → only threshold flips at |v| ≈ 0; E751 counts them.
+// from ORT's (WGSL division ≤ 2.5 ulp, possible FMA contraction) → only threshold flips at |v| ≈ 0; counts them.
 const SRC = `
 @group(0) @binding(0) var<storage, read> Mk: array<f32>;
 @group(0) @binding(1) var<storage, read_write> Out: array<u32>;

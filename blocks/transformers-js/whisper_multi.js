@@ -1,4 +1,4 @@
-// tinyfused Whisper (family, member 1: whisper-tiny MULTILINGUAL) on WebGPU — E469 dev module.
+// tinyfused Whisper (family, member 1: whisper-tiny MULTILINGUAL) on WebGPU — dev module.
 // SPDX-License-Identifier: MIT
 // = whisper_webgpu.js's path (GPU log-mel → encoder H16 → cross K / V → GPU greedy decoder) with the decoder from
 // dec_gpu_cfg.js (V and the prefix length by config) and a per-call forced prefix
@@ -27,7 +27,7 @@ export async function createWhisperMulti(opts = {}) {
     return ownDevice(adapter, { requiredFeatures: ['shader-f16'], requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize } }, (device) => createWhisperMulti({ ...opts, device }));
   }
   const device = opts.device;
-  // E472: default = the pinned lossless f16 files (f16w_multi.js, ≈ 75.9 MB); opts.weights 'fp32' = the pinned fp32 files;
+  // default = the pinned lossless f16 files (f16w_multi.js, ≈ 75.9 MB); opts.weights 'fp32' = the pinned fp32 files;
   // opts.model (another repo) = F16W's unpinned fp32 path from main (dev only)
   const model = opts.model || 'onnx-community/whisper-tiny';
   const { gcfg, tokJson, encW, decW, weightsInfo } = opts.model ? await F16W.loadWhisperWeights(get, { weights: 'fp32', model })

@@ -1,4 +1,4 @@
-// gen_kernels_v4.js (E630b, dev) = gen_kernels.js with ONE change: packWinoU rewritten for speed (E630 microbench:
+// gen_kernels_v4.js = gen_kernels.js with ONE change: packWinoU rewritten for speed (microbench:
 // 3–19× faster, bitwise identical on k 3 / 7 / 11). Same per-element arithmetic in the same order (s = 0; s += cf_j ·
 // W_j in tm.u order, in doubles, one store into the f16 / f32 array). Everything else is re-exported unchanged
 // (MEMO stays the single shared object of gen_kernels.js; a local export shadows the star re-export by spec).

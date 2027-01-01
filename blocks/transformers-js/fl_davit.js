@@ -1,4 +1,4 @@
-// Florence-2-base DaViT vision encoder + image projection in WGSL (MIT, tinyfused lab, run 273, E1005 = build M1).
+// Florence-2-base DaViT vision encoder + image projection in WGSL (MIT, tinyfused lab, = build M1).
 // SPDX-License-Identifier: MIT
 // Shapes baked for 768² input: grids 192 / 96 / 48 / 24, dims 128 / 256 / 512 / 1024, depths 1 / 1 / 9 / 1,
 // heads = groups = C / 32 (head dim 32), window 12 (no padding at these grids). Layout: tokens [N][C] row-major, f32.
@@ -146,7 +146,7 @@ export function buildVision(dev, Wt, opts) {
   const gemm = (A, Wb, Bb, Out, M, N, K, loadA, epi, tag) => add(gemm3({ N, K, loadA, epi, mode: 'f32', st }), GT, [A, Wb, Bb || dummy, dummy, Out], Math.ceil(N / 64), Math.ceil(M / 64), tag);
   const lnStep = (X, g, b, Out, M, C) => add(LN(C, M), ['r', 'r', 'r', 'w'], [X, buf(C, get(g).data), buf(C, get(b).data), Out], Math.min(M, 32768), Math.ceil(M / 32768), 'ln');
   const dwStep = (X, w, b, Out, H, C) => { const n = H * H * C, wg = Math.ceil(n / 256); add(DW(H, C), ['r', 'r', 'r', 'w'], [X, buf(9 * C, get(w).data), buf(C, get(b).data), Out], Math.min(wg, 65535), Math.ceil(wg / 65535), 'dw'); };
-  // E1117 (run 346): opts.raw — a weight parsed by parseOnnxRaw (raw16 + fix) is uploaded as its file f16 bits, the
+  // opts.raw — a weight parsed by parseOnnxRaw (raw16 + fix) is uploaded as its file f16 bits, the
   // patched elements replaced by Float16Array(patched f32) — the bytes h16buf(widen(raw16, fix)) produces, without the
   // f16 → f32 → f16 round trip on the CPU.
   const f16of = (b) => { const h = new Float16Array(1); h[0] = new Float32Array(new Uint32Array([b >>> 0]).buffer)[0]; return new Uint16Array(h.buffer)[0]; };
@@ -198,7 +198,7 @@ export function buildVision(dev, Wt, opts) {
         if (kind === 'spatial_block') add(WATT(H, C), ['r', 'w'], [QKV, Ab], (H / WS) * (H / WS), C / 32, 'watt');
         else {
           add(CA1(N, C), ['r', 'w'], [QKV, Part], N / 64, C / 32, 'ca1');
-          // E1005 r6: the fp32 ONNX export froze ChannelAttention's float(N) ** -0.5 at its 224² trace (1/56, 1/28, 1/14, 1/7);
+          // r6: the fp32 ONNX export froze ChannelAttention's float(N) ** -0.5 at its 224² trace (1/56, 1/28, 1/14, 1/7);
           // PyTorch computes it at run time (1/192 … 1/24 at 768²). caScale 'onnx' = the graph constant (baseline parity),
           // 'torch' = N^-0.5 (the PyTorch code). Which one the original model runs is to be confirmed on PyTorch.
           const cname = `/blocks.${s}/blocks.${s}.${j}/channel_block/channel_attn/fn/Constant_6_output_0`;
@@ -241,7 +241,7 @@ export function buildVision(dev, Wt, opts) {
     mapReport, dispatches: steps.length, caScales,
     async debugRead() { const work = gpuWork(dev); const out = {}; for (const [k, v] of Object.entries(dbg)) { const r = dev.createBuffer({ size: v.n * 4, usage: U.MAP_READ | U.COPY_DST }); const e = dev.createCommandEncoder(); e.copyBufferToBuffer(v.b, 0, r, 0, v.n * 4); work.submit(() => [e.finish()]); await work.read(r); out[k] = new Float32Array(r.getMappedRange().slice(0)); r.unmap(); } return out; },
     async run(pixels) { const work = gpuWork(dev); dev.queue.writeBuffer(pix, 0, pixels); work.submit(() => [encode()]); await work.read(rb); const d = new Float32Array(rb.getMappedRange().slice(0)); rb.unmap(); return d; },
-    // E1020: wall time per (tag, part) group encoded alone, median of 3; part = stem0 + stage 0, stage 1, 2, 3, post
+    // wall time per (tag, part) group encoded alone, median of 3; part = stem0 + stage 0, stage 1, 2, 3, post
     async profileTags(pixels) {
       const work = gpuWork(dev);
       dev.queue.writeBuffer(pix, 0, pixels); const groups = {};

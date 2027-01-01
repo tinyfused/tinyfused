@@ -5,24 +5,13 @@
 // parakeet.js, runs) straight from the ONNX protobuf, re-lays a few of them, and runs audio → mel → 24 conformer
 // layers on the GPU. Initializer names were mapped to NeMo modules by value on the reference machine (MatMul ids
 // below; depthwise convs with BatchNorm folded are onnx::Conv_{6310+3L}/{6311+3L}).
-// v0.2: split-K target per GEMM path (mma 32, fma 64 workgroups; measured sweep) and GEMM row limit rounded to 8.
-// v0.3: (1) linear_pos(pos_emb) is input-independent and the row of a relative position does not depend on the
-// utterance length, so it is computed once per layer at load time for the longest supported utterance and the
-// per-call pos GEMM is gone (exact up to float summation order); (2) on the FMA path the 6 GEMMs inside each layer
-// multiply in f16 (h16, see enc_kernels.js); (3) faster mel kernel schedule (same values).
-// v0.4: encodePacked(pcms) — mel + subsampling per utterance (each with its own normalisation and conv edges), the
-// resulting frames copied back to back, then the 24 layers once over all packed rows (attentionP / convMidP keep each
-// utterance to its own frames; GEMM split-K pinned to 1 so a row's arithmetic does not depend on its pack-mates).
-// Fuller 64-row tiles and fewer dispatches: −17.5% wall on librispeech_asr_dummy (M1). parakeet_webgpu.js uses it for
-// both transcribe() (one utterance per pack) and transcribeMany(); encode() (the v0.3 path) is kept for comparison.
-// v0.5: the packed layer GEMMs use encode()'s split-K rule on the pack's row count (S > 1 only while the 64×64 grid has
-// fewer than targetWG workgroups, i.e. for short packs). With S pinned to 1, a single short utterance launched too few
-// workgroups for a larger GPU (an Apple M3 Pro measured transcribe() 7–8% slower than v0.3); on the M1 the rule is
-// −2.6% for single utterances of librispeech_asr_dummy and neutral for long packs. A row's bits now depend on its pack's
-// row count (transcribe(x) = transcribeMany([x]) still holds bit for bit). encodePacked(pcms, { pinS1: true }) restores
-// v0.4's arithmetic (benchmark A/B).
+// Precompute relative positions once per layer. Mel and subsampling run
+// separately for each utterance. Pack the resulting frames to run all 24
+// layers together, keeping attention and convolution inside each utterance.
+// Choose split-K by the number of packed rows to occupy the GPU on short
+// recordings. Different pack lengths may produce different rounding.
 import { bindGroup, gpuWork } from './gpu_work.mjs';
-import { gemm, gemmFallback, gemmReduce, layerNorm, conv0, dwConv2d, convMid, attention, melSpec, melNorm, attentionP, convMidP, toNoSG } from './enc_kernels.js';
+import { gemm, gemmFallback, gemmReduce, layerNorm, conv0, dwConv2d, melSpec, melNorm, attentionP, convMidP, toNoSG } from './enc_kernels.js';
 
 const NL = 24;
 const PRE_OUT_W = 'onnx::MatMul_6382';
@@ -84,17 +73,16 @@ export const subLens = (Tm) => { const s = (n) => Math.floor((n - 1) / 2) + 1; c
 
 export class GpuEncoder {
   // inits: onnxInits(encoder-model.fp16.onnx). melFb / melWin: parakeet.js createMelFilterbank(128) /
-  // createPaddedHannWindow(). maxTm: max mel frames (8000 = 80 s). targetWG / maxSplit: split-K policy of encode() and
-  // (v0.5) of encodePacked's layer GEMMs (targetWG default per path: mma 32, fma 64 — split-K sweep on the M1, ls_dummy).
+  // createPaddedHannWindow(). maxTm: max mel frames (8000 = 80 s). targetWG and maxSplit control split-K.
   // mma: true → subgroup-matrix GEMMs (needs chromium-experimental-subgroup-matrix); false → FMA fallback GEMMs.
   // h16 (FMA path only; default on): f16 multiplies in the 6 GEMMs inside each layer.
-  // E685 lazyPos: the linear_pos tables are built for a bucket Tb of frames (128, 256, 512, then maxT) and grown on the
+  // lazyPos: the linear_pos tables are built for a bucket Tb of frames (128, 256, 512, then maxT) and grown on the
   // first call that needs more; the W_pos weights stay on the GPU until the maxT bucket is built. false = v0.6 (maxT once).
-  // E840 lazyAct: the large activation buffers (subsampling c0 / d1 / p1 / d2 / p2 for the longest utterance; layer x /
+  // lazyAct: the large activation buffers (subsampling c0 / d1 / p1 / d2 / p2 for the longest utterance; layer x /
   // ln / h / qkv / att / px / seq for the packed rows) start at a 10 s capacity and double on the first call that needs
   // more (up to maxTm / maxT, so the 80 s limit is unchanged); mel, pin and split-K buffers stay at full size.
-  // E1043 noSG: attention kernels without subgroups (toNoSG); mma must be false then.
-  // E842 u16x: GEMM weights read as u32 pairs (no shader-f16 needed; forces h16 off; FMA path only).
+  // noSG: attention kernels without subgroups (toNoSG); mma must be false then.
+  // u16x: GEMM weights read as u32 pairs (no shader-f16 needed; forces h16 off; FMA path only).
   static async create(device, inits, { melFb, melWin, maxTm = 8000, targetWG = null, maxSplit = 8, mma = true, h16 = true, lazyPos = false, lazyAct = false, noSG = false, noSGV = 1, u16x = false }) {
     if (noSG && mma) throw new Error('noSG needs the FMA path (mma false)');
     const sgx = (code) => noSG ? toNoSG(code, noSGV) : code;
@@ -140,7 +128,7 @@ export class GpuEncoder {
       mel: buf(maxTm * 128), pin: buf((pad64(2 * T) + 64) * 1024),
       Pt: buf(4 * 1024 * 1024), // split-K partials: S·Mrows·N < 2·targetWG·4096 floats
     };
-    // E840: (re)allocate the size-dependent buffers in place on g.a (every bind-group closure reads g.a's fields);
+    // (re)allocate the size-dependent buffers in place on g.a (every bind-group closure reads g.a's fields);
     // capTm = mel frames of the longest single utterance, capT = packed encoder rows. Full sizes = v0.6's.
     g.allocAct = (capTm, capT) => {
       for (const k of ['c0', 'd1', 'p1', 'd2', 'p2', 'x', 'ln', 'h', 'qkv', 'att', 'px']) if (a[k]) a[k].destroy();
@@ -155,7 +143,7 @@ export class GpuEncoder {
     };
     { const c0 = lazyAct ? Math.min(maxTm, 1000) : maxTm; g.allocAct(c0, lazyAct ? subLens(c0).T : T); }
     g.lazyAct = lazyAct; g.actGrowths = [];
-    // per-layer linear_pos tables for T = Tb (row n ↔ relative position Tb−1−n), f32; Tb = maxT unless lazyPos (E685)
+    // per-layer linear_pos tables for T = Tb (row n ↔ relative position Tb−1−n), f32; Tb = maxT unless lazyPos
     g.Tb = 0; g.ptab = []; g.buf = buf; g.layersW = layers;   // buildPosTables() fills both
     g.ptU = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | CD });
     const tw = new Float32Array(1024); for (let i = 0; i < 512; i++) { tw[2 * i] = Math.cos((2 * Math.PI * i) / 512); tw[2 * i + 1] = Math.sin((2 * Math.PI * i) / 512); }
@@ -163,7 +151,7 @@ export class GpuEncoder {
       mdims: device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | CD }) };
     g.dims = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | CD });
     g.gdims = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | CD });
-    g.lim = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | CD }); // GEMM row limits (see encode)
+    g.lim = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | CD }); // GEMM row limits for packed encoding
     const pipe = async (code, label) => {
       const module = device.createShaderModule({ code, label });
       const info = await module.getCompilationInfo();
@@ -173,7 +161,7 @@ export class GpuEncoder {
     };
     const defs = {
       melSpec: melSpec(maxTm), melNorm: melNorm(maxTm),
-      conv0: conv0, dw1: dwConv2d(64, 0), dw2: dwConv2d(32, 1), convMid: convMid, att: sgx(attention(Math.max(1024, T), T)),
+      conv0: conv0, dw1: dwConv2d(64, 0), dw2: dwConv2d(32, 1),
       ln: layerNorm({}), lnIn: layerNorm({ inplace: true }),
       attP: sgx(attentionP(Math.max(1024, T), T)), convMidP: convMidP,
     };
@@ -193,7 +181,7 @@ export class GpuEncoder {
     const bg = (p, entries) => bindGroup(device, 'Parakeet', { layout: p.getBindGroupLayout(0), entries: Object.entries(entries).map(([b, r]) => ({ binding: Number(b), resource: { buffer: r } })) });
     const D = g.dims;
     const gm = (kind, X, W, Y, B) => ({ kind, main: bg(Pp[kind], { 0: X, 1: W, 2: Y, ...(B ? { 3: B } : {}), 4: a.Pt, 5: g.lim }), red: bg(Pp['r_' + kind], { 0: a.Pt, 2: Y, ...(B ? { 3: B } : {}), 5: g.lim, 9: g.gdims }) });
-    g.bindAll = () => { g.B = {   // E840: rebuilt after every activation growth
+    g.bindAll = () => { g.B = {   // rebuilt after every activation growth
       melSpec: bg(Pp.melSpec, { 0: g.mel.pcm, 1: g.mel.win, 2: g.mel.fb, 3: g.mel.tw, 4: g.mel.raw, 8: g.mel.mdims }),
       melNorm: bg(Pp.melNorm, { 4: g.mel.raw, 5: a.mel, 8: g.mel.mdims }),
       conv0: bg(Pp.conv0, { 0: a.mel, 1: pre.w0, 2: pre.b0, 3: a.c0, 9: D }),
@@ -207,9 +195,9 @@ export class GpuEncoder {
         ff1a: gm('gFFa', a.ln, l.ff1a, a.h), ff1b: gm('gFFb', a.h, l.ff1b, a.x),
         lnatt: bg(Pp.ln, { 0: a.x, 1: l.lnatt[0], 2: l.lnatt[1], 3: a.ln }),
         qkv: gm('gQKV', a.ln, l.qkv, a.qkv),
-        att: null, out: gm('gOut', a.att, l.out, a.x),
+        out: gm('gOut', a.att, l.out, a.x),
         lnconv: bg(Pp.ln, { 0: a.x, 1: l.lnconv[0], 2: l.lnconv[1], 3: a.ln }),
-        pw1: gm('gPw1', a.ln, l.pw1, a.h), mid: bg(Pp.convMid, { 0: a.h, 1: l.dww, 2: l.dwb, 3: a.att, 9: D }),
+        pw1: gm('gPw1', a.ln, l.pw1, a.h),
         pw2: gm('gPw2', a.att, l.pw2, a.x),
         lnff2: bg(Pp.ln, { 0: a.x, 1: l.lnff2[0], 2: l.lnff2[1], 3: a.ln }),
         ff2a: gm('gFFa', a.ln, l.ff2a, a.h), ff2b: gm('gFFb', a.h, l.ff2b, a.x),
@@ -220,17 +208,16 @@ export class GpuEncoder {
     }; };
     g.bindAll();
     g.gm = gm;
-    g.bindPos = () => {   // E685: every bind group that reads ptab
+    g.bindPos = () => {   // every bind group that reads ptab
       g.B.layers.forEach((b, L) => { const l = layers[L];
-        b.att = bg(Pp.att, { 0: a.qkv, 1: g.ptab[L], 2: l.bu, 3: l.bv, 4: a.att, 9: D, 10: g.ptU });
         b.attP = bg(Pp.attP, { 0: a.qkv, 1: g.ptab[L], 2: l.bu, 3: l.bv, 4: a.att, 5: g.seq, 10: g.ptU }); });
     };
-    const tPT = performance.now(); await g.buildPosTables(lazyPos ? Math.min(128, T) : T); g.posTabMs = performance.now() - tPT;   // E684 step 0
+    const tPT = performance.now(); await g.buildPosTables(lazyPos ? Math.min(128, T) : T); g.posTabMs = performance.now() - tPT;   // step 0
     g.posGrowths = [];
     return g;
   }
 
-  // E685: make the tables cover utterances of up to Tneed frames (next bucket 128 → 256 → 512 → maxT)
+  // make the tables cover utterances of up to Tneed frames (next bucket 128 → 256 → 512 → maxT)
   async ensurePos(Tneed) {
     if (Tneed <= this.Tb) return;
     const T = this.maxT; let nb = this.Tb; while (nb < Tneed) nb = Math.min(T, nb * 2);
@@ -239,7 +226,7 @@ export class GpuEncoder {
     this.posGrowths.push({ Tneed, Tb: nb, ms: +(performance.now() - t0).toFixed(1) });
   }
 
-  // E840: grow the activation buffers to cover a longest utterance of needTm mel frames and needT packed rows
+  // grow the activation buffers to cover a longest utterance of needTm mel frames and needT packed rows
   // (capacities double, capped at maxTm / maxT); rebinds every bind group that reads them. No-op when they fit.
   async ensureAct(needTm, needT) {
     if (needTm <= this.capTm && needT <= this.capT) return;
@@ -261,7 +248,7 @@ export class GpuEncoder {
     if (S > 1) ops.push([P['r_' + inst.kind], inst.red, Math.ceil((rows * s.N) / 256), 1, S]);
   }
 
-  // at load (and on growth, E685): ptab[L] = relPosEmb(T) · W_pos[L] (all rows, no row limit); ptU.x = T.
+  // at load (and on growth): ptab[L] = relPosEmb(T) · W_pos[L] (all rows, no row limit); ptU.x = T.
   // WebGPU says only afterwards that it refused the work, and then the new tables hold zeros. So the encoder takes them
   // once they proved valid, and until then keeps the earlier ones: during a growth both are in GPU memory.
   async buildPosTables(T) {
@@ -283,23 +270,6 @@ export class GpuEncoder {
     if (T === this.maxT) for (const l of this.layersW) l.pos.destroy(); // linear_pos weights are not needed after the full tables are built
   }
 
-  ops(Tm, T1, T2, T) {
-    const P = this.P, B = this.B, R = this.rowsOf(T1, T2, T), M = R.x, ops = [];
-    const op = (p, b, x, y = 1, z = 1) => ops.push([p, b, x, y, z]);
-    const gop = (inst) => this.gemmOps(ops, inst, R);
-    op(P.melSpec, B.melSpec, Tm); op(P.melNorm, B.melNorm, 128);
-    op(P.conv0, B.conv0, 64, T1); op(P.dw1, B.dw1, 32, T2); gop(B.pw1); op(P.dw2, B.dw2, 16, T); gop(B.pw2); gop(B.preOut);
-    for (const b of B.layers) {
-      op(P.ln, b.lnff1, M); gop(b.ff1a); gop(b.ff1b);
-      op(P.ln, b.lnatt, M); gop(b.qkv); op(P.att, b.att, M, 8); gop(b.out);
-      op(P.ln, b.lnconv, M); gop(b.pw1); op(P.convMid, b.mid, 4, M); gop(b.pw2);
-      op(P.ln, b.lnff2, M); gop(b.ff2a); gop(b.ff2b);
-      op(P.lnIn, b.lnout, M);
-    }
-    return ops;
-  }
-
-  // ---- v0.4: row-packed encoding of several utterances ----
   preOps(Tm, T1, T2, T) {
     const P = this.P, B = this.B, R = this.rowsOf(T1, T2, T), ops = [];
     const op = (p, b, x, y = 1, z = 1) => ops.push([p, b, x, y, z]);
@@ -308,11 +278,11 @@ export class GpuEncoder {
     op(P.conv0, B.conv0, 64, T1); op(P.dw1, B.dw1, 32, T2); gop(B.pw1); op(P.dw2, B.dw2, 16, T); gop(B.pw2); gop(B.preOut);
     return ops;
   }
-  // v0.5: layer GEMMs split by the same rule as encode(), on the pack's rows M (gdims.x = M); pinS1 → v0.4 (S = 1).
-  layerOpsPacked(M, pinS1 = false) {
+  // The packed row count controls the split for all layer GEMMs.
+  layerOpsPacked(M) {
     const P = this.P, B = this.B, ops = [];
     const op = (p, b, x, y = 1, z = 1) => ops.push([p, b, x, y, z]);
-    const g1 = pinS1 ? (inst) => ops.push([P[inst.kind], inst.main, this.GK[inst.kind].N / 64, M / 64, 1]) : (inst) => this.gemmOps(ops, inst, { x: M });
+    const g1 = (inst) => this.gemmOps(ops, inst, { x: M });
     for (const b of B.layers) {
       op(P.ln, b.lnff1, M); g1(b.ff1a); g1(b.ff1b);
       op(P.ln, b.lnatt, M); g1(b.qkv); op(P.attP, b.attP, M, 8); g1(b.out);
@@ -325,14 +295,14 @@ export class GpuEncoder {
   // pcms: Float32Array[] (mono 16 kHz; Σ encoder frames ≤ maxT). Mel + subsampling per utterance (own normalisation
   // and conv edges), rows copied back to back; then the 24 layers once over the packed rows. Leaves utterance i's
   // encoder output in this.a.x rows starts[i] .. starts[i] + Ts[i]. Returns { Ts, starts, rows, splitGemms } (splitGemms:
-  // layer GEMMs that ran with S > 1 in this call). opts.pinS1: v0.4's split-K pinned to 1 (benchmark A/B).
-  async encodePacked(pcms, { pinS1 = false, work = gpuWork(this.device) } = {}) {
+  // layer GEMMs that ran with S > 1 in this call).
+  async encodePacked(pcms, { work = gpuWork(this.device) } = {}) {
     const d = this.device, q = d.queue, a = this.a, Ts = [], starts = [];
     const p8 = (n) => Math.ceil(n / 8) * 8, p32 = (n) => Math.ceil(n / 32) * 32;
     let R = 0;
     { let mx = 0, mxTm = 0, sumT = 0; for (const pcm of pcms) { const Tm = Math.floor(pcm.length / 160); if (Tm >= 1 && Tm <= this.maxTm) { const t = subLens(Tm).T; mx = Math.max(mx, t); mxTm = Math.max(mxTm, Tm); sumT += t; } }
-      await this.ensurePos(mx);   // E685
-      if (this.lazyAct) await this.ensureAct(mxTm, Math.min(sumT, this.maxT)); }   // E840
+      await this.ensurePos(mx);
+      if (this.lazyAct) await this.ensureAct(mxTm, Math.min(sumT, this.maxT)); }
     for (const pcm of pcms) {
       const Tm = Math.floor(pcm.length / 160);
       if (Tm < 1) throw new Error('audio shorter than 10 ms');
@@ -359,36 +329,11 @@ export class GpuEncoder {
     const ce = d.createCommandEncoder();
     ce.copyBufferToBuffer(a.px, 0, a.x, 0, R * 4096);
     const pass = ce.beginComputePass();
-    const lops = this.layerOpsPacked(M, pinS1), red = new Set(Object.keys(this.GK).map((k) => this.P['r_' + k]));
+    const lops = this.layerOpsPacked(M), red = new Set(Object.keys(this.GK).map((k) => this.P['r_' + k]));
     let splitGemms = 0;
     for (const [p, b, x, y, z] of lops) { pass.setPipeline(p); pass.setBindGroup(0, b); pass.dispatchWorkgroups(x, y, z); if (z > 1 && !red.has(p)) splitGemms++; }
     pass.end();
     work.submit(() => [ce.finish()]);
     return { Ts, starts, rows: R, splitGemms };
-  }
-
-  // v0.3 path, kept for comparison: one utterance, split-K per GEMM. Leaves the encoder output in this.a.x as
-  // [T][1024] f32. Returns { T, Tm }.
-  async encode(pcm, work = gpuWork(this.device)) {
-    const d = this.device, q = d.queue;
-    const Tm = Math.floor(pcm.length / 160);
-    if (Tm < 1) throw new Error('audio shorter than 10 ms');
-    if (Tm > this.maxTm) throw new Error(`audio longer than ${this.maxTm / 100} s is not supported by this build`);
-    const { T1, T2, T } = subLens(Tm), R = this.rowsOf(T1, T2, T);
-    await this.ensurePos(T);   // E685
-    if (this.lazyAct) await this.ensureAct(Tm, T);   // E840
-    q.writeBuffer(this.mel.pcm, 0, pcm);
-    q.writeBuffer(this.mel.mdims, 0, new Uint32Array([pcm.length, Tm, 0, 0]));
-    q.writeBuffer(this.dims, 0, new Uint32Array([Tm, T1, T2, T]));
-    q.writeBuffer(this.gdims, 0, new Uint32Array([R.x, R.y, R.z, R.w]));
-    // GEMM row limits: frame rows rounded up to 8 (the fma GEMM skips work past them; the mma GEMM skips a 32-row
-    // half-tile that is all padding); no GEMM writes rows ≥ limit, and no other kernel reads them.
-    const p8 = (n) => Math.ceil(n / 8) * 8, p32 = (n) => Math.ceil(n / 32) * 32;
-    q.writeBuffer(this.lim, 0, new Uint32Array([p8(T), p8(2 * T - 1), p32(T2 * 32), p32(T * 16)]));
-    const ce = d.createCommandEncoder(); const pass = ce.beginComputePass();
-    for (const [p, b, x, y, z] of this.ops(Tm, T1, T2, T)) { pass.setPipeline(p); pass.setBindGroup(0, b); pass.dispatchWorkgroups(x, y, z); }
-    pass.end();
-    work.submit(() => [ce.finish()]);
-    return { T, Tm };
   }
 }

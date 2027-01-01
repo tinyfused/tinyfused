@@ -1,4 +1,4 @@
-// Minimal ONNX initializer reader (MIT, tinyfused lab, run 273). Returns fp32 initializers in file order:
+// Minimal ONNX initializer reader (MIT, tinyfused lab). Returns fp32 initializers in file order:
 // SPDX-License-Identifier: MIT
 // { named: { name: { dims, data } }, anon: [ { name, dims, data } ], order: [names] }.
 function varint(u8, p) { let r = 0, s = 0, b; do { b = u8[p.i++]; r += (b & 0x7f) * 2 ** s; s += 7; } while (b & 0x80); return r; }
@@ -14,9 +14,9 @@ function fields(u8, s, e, cb) {
   }
 }
 const td = new TextDecoder();
-// E1038 (run 281): f16patch = { tensorName: [[index, fp32 bits], …] } for an `_fp16` file of the same export. Type-10
+// f16patch = { tensorName: [[index, fp32 bits], …] } for an `_fp16` file of the same export. Type-10
 // tensors are widened to f32 exactly and the patch restores the elements the fp16 converter changed (its 1e-7 clamp and
-// the non-f16-exact scalar constants; E1037b / E1037c: 0 differing bits over all 270,957,983 elements).
+// the non-f16-exact scalar constants; 0 differing bits over all 270,957,983 elements).
 let W16 = null;
 function widen16(u8, a, n, fix) {
   if (!W16) { const u = new Uint16Array(65536); for (let i = 0; i < 65536; i++) u[i] = i; W16 = new Uint32Array(new Float32Array(new Float16Array(u.buffer)).buffer); }

@@ -15,7 +15,7 @@ import sys
 from collections.abc import Callable, Iterator, Sized
 from contextlib import contextmanager
 from contextvars import ContextVar
-from functools import cache, wraps
+from functools import cache, partial, wraps
 from itertools import islice
 from typing import Any, NamedTuple
 from weakref import WeakKeyDictionary
@@ -23,6 +23,7 @@ from weakref import WeakKeyDictionary
 import numpy as np  # type: ignore[import-not-found]
 from tinyfused_runtime import _photo_shared as _shared
 from tinyfused_runtime import _release_trial
+from tinyfused_runtime._dropin_shared import none_if_full
 from tinyfused_runtime._photo_files import ahead, load_all
 from tinyfused_runtime._photo_plan import (
     PROCESSORS,
@@ -448,7 +449,7 @@ class _Results:
 
     def _batch(self, taken: list[Any]) -> Any:
         task = _task_of(self._pipe, *self._params) if all(map(_is_image, taken)) else None
-        found = None if task is None else task.answers(taken)
+        found = None if task is None else none_if_full(partial(task.answers, taken))
         return self._original(taken) if found is None else found
 
     def _original(self, taken: list[Any]) -> Iterator[Any]:
@@ -465,7 +466,7 @@ def run_single(original: Callable[..., Any]) -> Callable[..., Any]:
     def run(self: Any, inputs: Any, preprocess_params: Any, forward_params: Any, postprocess_params: Any) -> Any:
         params, items = (preprocess_params, forward_params, postprocess_params), [inputs]
         task = _task_of(self, *params) if _refused.get() is not self and _is_image(inputs) else None
-        found = None if task is None else task.answers(items)
+        found = None if task is None else none_if_full(partial(task.answers, items))
         if found is not None:
             return found[0]
         token = _refused.set(self)

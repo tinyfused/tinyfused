@@ -1,24 +1,23 @@
-// @tinyfused/transformers — types. Every export is transformers.js's own (re-exported); pipeline() keeps its original
-// signature and adds an optional `tinyfused` option and a `tinyfused` status property on the returned pipeline.
 // SPDX-License-Identifier: MIT
 export * from '@huggingface/transformers';
 import type { AllTasks, PipelineType, PretrainedModelOptions } from '@huggingface/transformers';
 
 /** Diagnostics a status may carry on either path. */
 export interface TinyfusedStatusDetail {
-  calls?: { accelerated: number; original: number; batched?: number; /** 0.7 (embeddings): calls answered by the b1 'cpu' path */ cpu?: number };
+  /** Compare counts before and after a call. Embeddings count the optional short-text WASM path under `cpu`. */
+  calls?: { accelerated: number; original: number; batched?: number; cpu?: number };
+  /** Reasons individual calls used another path. */
   fallbacks?: string[];
-  /** 0.7 (embeddings): 'gpu', 'cpu', or 'gpu (b1 'cpu' …: reason)' when the opt-in could not be used */
+  /** Short-text embedding path and any reason the CPU option was unavailable. */
   b1?: string;
-  /** 0.7 (embeddings): the pre-assembled WASM module the b1 'cpu' path loaded */
+  /** WASM module loaded for short-text embeddings. */
   b1Module?: string;
-  /** 0.7 (SlimSAM, accelerated models only): pixel upload diagnostics. `staged` / `direct` count uploads through the
-   *  reused staging buffer / through `queue.writeBuffer`; set `stage = false` to force `writeBuffer` for later calls. */
+  /** SlimSAM counts pixel uploads through a reused staging buffer or directly through `queue.writeBuffer`.
+   *  Set `stage = false` to force direct uploads for later calls. */
   upload?: { stage: boolean; staged: number; direct: number };
   /** SlimSAM processor: post_process_masks calls per path */
   counts?: { accelerated: number; original: number };
-  /** Wave JS-1 (ViT / depth / VAD): the ONNX file the kernels were built from (the one transformers.js picks for the
-   *  same options, read from its cache) and the kernel precision */
+  /** Weight source or precision selected for the model. */
   weights?: string;
   /** Moonshine WebGPU artifacts. The Tiny path only accepts batches. */
   moonshine?: { repository: string; revision: string; weights: 'fp16' | 'fp32'; arraysOnly: boolean };
@@ -41,7 +40,7 @@ export interface TinyfusedStatusDetail {
   /** Float32 multiply-add rounding used by the Silero kernel. */
   arithmetic?: 'split' | 'fused';
 }
-/** tinyfused's kernels answer this object's calls (per-call fallbacks are listed in `fallbacks`). */
+/** TinyFused is active on this object. An individual call can still use the original library. */
 export interface TinyfusedAccelerated extends TinyfusedStatusDetail {
   accelerated: true;
   path: 'tinyfused';
@@ -56,20 +55,19 @@ export interface TinyfusedOriginal extends TinyfusedStatusDetail {
   reason: string;
   reasons: string[];
 }
-/** `.tinyfused` on every pipeline / model / processor this package returns: discriminate on `path` (or `accelerated`). */
+/** `.tinyfused` on supported pipelines and models: discriminate on `path` (or `accelerated`). */
 export type TinyfusedStatus = TinyfusedAccelerated | TinyfusedOriginal;
 export interface TinyfusedOptions {
-  /** false forces the original transformers.js pipeline. Whisper Base and Moonshine WASM trials require true. */
+  /** Set false to use the original pipeline. Some WASM models require an explicit true. */
   accelerate?: boolean;
   /** false disables the Moonshine continuous batch decoder. */
   batch?: boolean;
-  /** advanced: kernel arithmetic (default true = f16 math; E570) */
+  /** Enable FP16 kernel arithmetic where supported. */
   f16Math?: boolean;
-  /** advanced: weight file of the tinyfused path (default 'fp16'; E570 Equivalence; dtype 'fp32' → 'fp32': f32 weights
-   *  and f32 math, matching the original's fp32 output) */
+  /** Embedding weight format. Defaults to FP16 unless dtype is FP32. */
   weights?: 'fp16' | 't8' | 'u8' | 'q4gpu' | 'fp32';
-  /** 0.7 (embeddings, opt-in): 'cpu' runs single texts of ≤ 32 tokens on tinyfused's WASM SIMD path (gated ids,
-   *  cross-origin-isolated pages only; otherwise WebGPU as before, reason on .tinyfused.b1). Default 'gpu'. */
+  /** Choose 'cpu' to run supported single texts of up to 32 tokens with WASM SIMD on cross-origin isolated pages.
+   *  Defaults to 'gpu'. Check `.tinyfused.b1` for the selected path. */
   b1?: 'gpu' | 'cpu';
   /** TINYFUSED_VERIFY for this pipeline: true (3 calls) or N runs the original beside the first N accelerated calls and
    *  logs one `tinyfused-verify:` line per call to console.error; false turns it off. Default: TINYFUSED_VERIFY env (Node). */
@@ -79,82 +77,71 @@ export interface TinyfusedOptions {
    *  error) and the original is not run, as the Python packages do. Unset: TINYFUSED_STRICT_ERRORS=1 (Node env) turns it on. */
   strictErrors?: boolean;
 }
-// The original's own generic signature: `pipeline('feature-extraction', …)` resolves to FeatureExtractionPipeline, not to
-// the union of every pipeline (a `Parameters<typeof pipeline>` rewrite widened T to PipelineType and lost that).
-/** Accelerated tasks: feature-extraction (Phase B-2 adds Xenova/all-mpnet-base-v2 and nomic-ai/nomic-embed-text-v1.5;
- *  Xenova/bge-m3 with dtype 'fp16' runs the original; in transformers.js's own FeatureExtractionPipeline), automatic-speech-recognition,
- *  translation for Xenova/opus-mt-en-de FP32, and image-feature-extraction for Xenova/dinov2-small / -base on WebGPU (Small also on WASM with explicit FP32), the CLIP and SigLIP
- *  vision towers and depth-estimation for onnx-community/depth-anything-v2-small / -base (also the
- *  default when `model` is omitted); Phase B-2: background-removal and image-segmentation for briaai/RMBG-1.4 (in
- *  transformers.js's own BackgroundRemovalPipeline / ImageSegmentationPipeline; transformers.js 4.3.2 alone cannot
- *  load that repo for these tasks, so a load that falls back throws as the original does). Outputs are the original pipeline's, with the same types and dims; every other
- *  task, id, option or input runs the original, and `.tinyfused.reason` gives the reason. */
+type EmbeddingTask = 'feature-extraction' | 'embeddings';
+type SdkEmbedder = AllTasks['feature-extraction'];
+type EmbeddingWrapper = Pick<SdkEmbedder, 'task' | 'tokenizer' | 'dispose'> & {
+  (...args: Parameters<SdkEmbedder>): ReturnType<SdkEmbedder>;
+  /** Model ID. Call the pipeline itself to obtain embeddings. */
+  readonly model: string;
+};
+type PipelineFor<T extends PipelineType> = T extends EmbeddingTask ? AllTasks[T] | EmbeddingWrapper : AllTasks[T];
+
+/** Force the original embedding pipeline to access its underlying model object. */
+export declare function pipeline<T extends EmbeddingTask>(
+  task: T,
+  model: string | undefined,
+  options: PretrainedModelOptions & { tinyfused: TinyfusedOptions & { accelerate: false } },
+): Promise<AllTasks[T] & { tinyfused: TinyfusedStatus }>;
+/** Use the normal Transformers.js inference call. Embedding wrappers may expose a model ID as `pipe.model`.
+ *  Check changes in `pipe.tinyfused.calls` for execution and `pipe.tinyfused.fallbacks` for per-call reasons. */
 export declare function pipeline<T extends PipelineType>(
   task: T,
   model?: string,
   options?: PretrainedModelOptions & { tinyfused?: TinyfusedOptions },
-): Promise<AllTasks[T] & { tinyfused: TinyfusedStatus }>;
+): Promise<PipelineFor<T> & { tinyfused: TinyfusedStatus }>;
 import { SamModel as OriginalSamModel, AutoProcessor as OriginalAutoProcessor } from '@huggingface/transformers';
-/** 0.3: same static API as transformers.js's SamModel; Xenova/slimsam-77-uniform on WebGPU is accelerated (shader-f16
- *  kernels where the adapter has the feature, exact u32-packed f16 storage (U16X) where it does not, e.g. Chrome on Linux /
- *  NVIDIA),
- *  every other id / option / input runs the original. The accelerated object is callable like the original model and
- *  provides forward(), get_image_embeddings() and dispose(); it is not an `instanceof` the original class. */
+/** SlimSAM on WebGPU supports calls, forward(), get_image_embeddings() and dispose().
+ *  Use these methods directly. The accelerated object need not be an SDK class instance. */
 export declare class SamModel extends OriginalSamModel {
   static from_pretrained(id: Parameters<typeof OriginalSamModel.from_pretrained>[0],
     options?: NonNullable<Parameters<typeof OriginalSamModel.from_pretrained>[1]> & { tinyfused?: { accelerate?: boolean; strictErrors?: boolean } }):
     Promise<OriginalSamModel & { tinyfused: TinyfusedStatus }>;
 }
 import { Florence2ForConditionalGeneration as OriginalFlorence2 } from '@huggingface/transformers';
-/** 0.8-dev: same static API as transformers.js's Florence2ForConditionalGeneration; onnx-community/Florence-2-base-ft
- *  with { device: 'webgpu', dtype: 'fp32' | unset } on an adapter with shader-f16 is accelerated for
- *  generate({ input_ids, pixel_values, attention_mask, max_new_tokens ≤ 270 }) (batch 1; greedy, the original's output);
- *  with { device: 'wasm' in a browser | 'cpu' in Node | unset, dtype: 'fp32' } only the vision encoder is accelerated.
- *  Every other id / option / input runs the original. The accelerated WebGPU object provides generate() and dispose(); it
- *  is not an `instanceof` the original class. */
+/** Florence-2 base on WebGPU supports greedy generation for a single image with shader-f16.
+ *  Set tinyfused.weights to 'fp32' to load full weights instead of the smaller files and patch.
+ *  On CPU or WASM with explicit FP32 and acceleration enabled, only the vision encoder runs on TinyFused. */
 export declare class Florence2ForConditionalGeneration extends OriginalFlorence2 {
   static from_pretrained(id: Parameters<typeof OriginalFlorence2.from_pretrained>[0],
-    options?: NonNullable<Parameters<typeof OriginalFlorence2.from_pretrained>[1]> & { tinyfused?: { accelerate?: boolean; strictErrors?: boolean } }):
+    options?: NonNullable<Parameters<typeof OriginalFlorence2.from_pretrained>[1]> & { tinyfused?: { accelerate?: boolean; weights?: 'fp32'; strictErrors?: boolean } }):
     Promise<OriginalFlorence2 & { tinyfused: TinyfusedStatus }>;
 }
-/** 0.3: the original AutoProcessor; for the accelerated SAM id, post_process_masks runs on the GPU for its default
- *  options (mask_threshold 0, binarize true, 1024 pad), image preprocessing (default call) runs a fused CPU pass whose
- *  pixel_values are bitwise the original's, and counts are reported on `.tinyfused`.
- *  { tinyfused: { accelerate: false } } returns the original processor; { tinyfused: { preprocess: false } } keeps the
- *  original preprocessing only. */
+/** For SlimSAM, default mask postprocessing uses the GPU and image preprocessing uses a fused CPU pass.
+ *  Set tinyfused.preprocess to false to keep SDK preprocessing or tinyfused.accelerate to false to disable both. */
 export declare class AutoProcessor extends OriginalAutoProcessor {
   static from_pretrained(id: Parameters<typeof OriginalAutoProcessor.from_pretrained>[0],
     options?: NonNullable<Parameters<typeof OriginalAutoProcessor.from_pretrained>[1]> & { tinyfused?: { accelerate?: boolean; preprocess?: boolean; strictErrors?: boolean } }):
     ReturnType<typeof OriginalAutoProcessor.from_pretrained>;
 }
 import { AutoTokenizer as OriginalAutoTokenizer, AutoModelForSequenceClassification as OriginalAutoModelForSequenceClassification } from '@huggingface/transformers';
-/** 0.4: the original AutoTokenizer; for mixedbread-ai/mxbai-rerank-xsmall-v1 its default call goes through an exact memo
- *  (same ids bit for bit; counts on `.tinyfused`). { tinyfused: { accelerate: false } } returns the original untouched. */
+/** Caches exact token IDs for default calls on mixedbread-ai/mxbai-rerank-xsmall-v1.
+ *  Set tinyfused.accelerate to false to keep the original tokenizer. */
 export declare class AutoTokenizer extends OriginalAutoTokenizer {
   static from_pretrained(id: Parameters<typeof OriginalAutoTokenizer.from_pretrained>[0],
     options?: NonNullable<Parameters<typeof OriginalAutoTokenizer.from_pretrained>[1]> & { tinyfused?: { accelerate?: boolean } }):
     ReturnType<typeof OriginalAutoTokenizer.from_pretrained>;
 }
-/** 0.4: same static API as transformers.js's AutoModelForSequenceClassification; mixedbread-ai/mxbai-rerank-xsmall-v1 on
- *  WebGPU (dtype fp32 / auto / unset) is accelerated for input_ids [B ≤ 64, S ≤ 512] with a right-padded mask, returning
- *  { logits: Tensor float32 [B, 1] } (Phase B-2: also onnx-community/bge-reranker-v2-m3-ONNX with dtype 'fp16', any
- *  padding mask); every other id / option / input runs the original. The accelerated object is
- *  callable like the original model and provides forward() and dispose(); it is not an `instanceof` the original class. */
+/** WebGPU rerankers return FP32 logits of shape [B, 1]. The mxbai model accepts right-padded masks
+ *  with B ≤ 64 and S ≤ 512. The BGE-M3 reranker needs FP16 and accepts any padding mask. */
 export declare class AutoModelForSequenceClassification extends OriginalAutoModelForSequenceClassification {
   static from_pretrained(id: Parameters<typeof OriginalAutoModelForSequenceClassification.from_pretrained>[0],
     options?: NonNullable<Parameters<typeof OriginalAutoModelForSequenceClassification.from_pretrained>[1]> & { tinyfused?: { accelerate?: boolean; strictErrors?: boolean } }):
     ReturnType<typeof OriginalAutoModelForSequenceClassification.from_pretrained> extends Promise<infer M>
-      ? Promise<M & { tinyfused: TinyfusedStatus }> : never;   // E836b: the original's own return type (+ status)
+      ? Promise<M & { tinyfused: TinyfusedStatus }> : never;
 }
 import { AutoModel as OriginalAutoModel, Dinov2Model as OriginalDinov2Model, AutoModelForDepthEstimation as OriginalAutoModelForDepthEstimation } from '@huggingface/transformers';
-/** Wave JS-1: the original AutoModel; Xenova/dinov2-small / -base on WebGPU (Small also on WASM with explicit FP32) and onnx-community/silero-vad (WASM or batched WebGPU,
- *  SIMD with separate products for Web or fused multiply-add for Node, requires explicit `config: { model_type: 'custom' }`) are accelerated when the ONNX file
- *  transformers.js picks for the options is onnx/model.onnx (or model_fp16.onnx for DINOv2). Phase B-2: also
- *  Xenova/all-mpnet-base-v2, nomic-ai/nomic-embed-text-v1.5 (fp32 or fp16 file) and Xenova/bge-m3 (its fp32 export,
- *  which uses external data; dtype 'fp16' runs the original) on WebGPU → { last_hidden_state } float32 [B, S, E], and briaai/RMBG-1.4 (the
- *  model card's `config: { model_type: 'custom' }` accepted) → { output } float32 [1, 1, 1024, 1024]. Returns { last_hidden_state } /
- *  { output, stateN } with the original's names and dims; anything else runs the original. The accelerated object is
- *  callable like the original model and provides forward() and dispose(). */
+/** Supports DINOv2, Silero VAD, text encoders and RMBG. The accelerated model supports calls,
+ *  forward() and dispose(). Use the model table for the device, file and precision each model needs. */
 export declare class AutoModel extends OriginalAutoModel {
   static from_pretrained(id: Parameters<typeof OriginalAutoModel.from_pretrained>[0],
     options?: NonNullable<Parameters<typeof OriginalAutoModel.from_pretrained>[1]> & { tinyfused?: { accelerate?: boolean; strictErrors?: boolean } }):
@@ -169,40 +156,34 @@ export declare class Dinov2Model extends OriginalDinov2Model {
     ReturnType<typeof OriginalDinov2Model.from_pretrained> extends Promise<infer M> ? Promise<M & { tinyfused: TinyfusedStatus }> : never;
 }
 import { CLIPVisionModel as OriginalCLIPVisionModel, CLIPVisionModelWithProjection as OriginalCLIPVisionModelWithProjection, SiglipVisionModel as OriginalSiglipVisionModel } from '@huggingface/transformers';
-/** Phase B-2: same static API as transformers.js's CLIPVisionModel; Xenova/clip-vit-base-patch32 / -base-patch16 /
- *  -large-patch14 on WebGPU are accelerated on onnx/vision_model(_fp16).onnx (the file the original class loads):
- *  exactly the export's outputs ({ image_embeds } float32 [B, projection_dim]) at the one input size its fixed position
- *  table encodes; anything else runs the original. (AutoModel on these ids loads the dual-tower model.onnx: original.) */
+/** Use a CLIP vision export on WebGPU at the image size defined by its position table.
+ *  AutoModel instead loads the original dual-tower model. */
 export declare class CLIPVisionModel extends OriginalCLIPVisionModel {
   static from_pretrained(id: Parameters<typeof OriginalCLIPVisionModel.from_pretrained>[0],
     options?: NonNullable<Parameters<typeof OriginalCLIPVisionModel.from_pretrained>[1]> & { tinyfused?: { accelerate?: boolean; strictErrors?: boolean } }):
     ReturnType<typeof OriginalCLIPVisionModel.from_pretrained> extends Promise<infer M> ? Promise<M & { tinyfused: TinyfusedStatus }> : never;
 }
-/** Phase B-2: as CLIPVisionModel (the class pipeline('image-feature-extraction') picks for CLIP ids). */
+/** CLIP vision tower used for image-feature-extraction with projection. */
 export declare class CLIPVisionModelWithProjection extends OriginalCLIPVisionModelWithProjection {
   static from_pretrained(id: Parameters<typeof OriginalCLIPVisionModelWithProjection.from_pretrained>[0],
     options?: NonNullable<Parameters<typeof OriginalCLIPVisionModelWithProjection.from_pretrained>[1]> & { tinyfused?: { accelerate?: boolean; strictErrors?: boolean } }):
     ReturnType<typeof OriginalCLIPVisionModelWithProjection.from_pretrained> extends Promise<infer M> ? Promise<M & { tinyfused: TinyfusedStatus }> : never;
 }
-/** Phase B-2: same static API as transformers.js's SiglipVisionModel; Xenova/siglip-base-patch16-224 / -384 on WebGPU
- *  are accelerated on onnx/vision_model(_fp16).onnx: { last_hidden_state [B, N, E], pooler_output [B, E] } float32. */
+/** SigLIP vision towers on WebGPU return last_hidden_state [B, N, E] and pooler_output [B, E] in FP32. */
 export declare class SiglipVisionModel extends OriginalSiglipVisionModel {
   static from_pretrained(id: Parameters<typeof OriginalSiglipVisionModel.from_pretrained>[0],
     options?: NonNullable<Parameters<typeof OriginalSiglipVisionModel.from_pretrained>[1]> & { tinyfused?: { accelerate?: boolean; strictErrors?: boolean } }):
     ReturnType<typeof OriginalSiglipVisionModel.from_pretrained> extends Promise<infer M> ? Promise<M & { tinyfused: TinyfusedStatus }> : never;
 }
-/** Wave JS-1: same static API as transformers.js's AutoModelForDepthEstimation; onnx-community/depth-anything-v2-small /
- *  -base on WebGPU are accelerated ({ predicted_depth } float32 [B, H, W], encoder and DPT head in one GPU submit). */
+/** Depth Anything V2 Small and Base on WebGPU return predicted_depth [B, H, W] in FP32. */
 export declare class AutoModelForDepthEstimation extends OriginalAutoModelForDepthEstimation {
   static from_pretrained(id: Parameters<typeof OriginalAutoModelForDepthEstimation.from_pretrained>[0],
     options?: NonNullable<Parameters<typeof OriginalAutoModelForDepthEstimation.from_pretrained>[1]> & { tinyfused?: { accelerate?: boolean; strictErrors?: boolean } }):
     ReturnType<typeof OriginalAutoModelForDepthEstimation.from_pretrained> extends Promise<infer M> ? Promise<M & { tinyfused: TinyfusedStatus }> : never;
 }
 import { AutoModelForImageSegmentation as OriginalAutoModelForImageSegmentation } from '@huggingface/transformers';
-/** Phase B-2: same static API as transformers.js's AutoModelForImageSegmentation; briaai/RMBG-1.4 on WebGPU is
- *  accelerated: { input } (or pixel_values) float32 [1, 3, 1024, 1024] → { output } float32 [1, 1, 1024, 1024];
- *  `.sessions.model` names the export's input / output. (transformers.js 4.3.2's own class rejects that repo's
- *  model_type: a load that falls back is that original class, which still throws.) */
+/** RMBG-1.4 accepts a float32 image [1, 3, 1024, 1024] and returns a float32 mask [1, 1, 1024, 1024].
+ *  If acceleration is unavailable, the original SDK can reject this model type. */
 export declare class AutoModelForImageSegmentation extends OriginalAutoModelForImageSegmentation {
   static from_pretrained(id: Parameters<typeof OriginalAutoModelForImageSegmentation.from_pretrained>[0],
     options?: NonNullable<Parameters<typeof OriginalAutoModelForImageSegmentation.from_pretrained>[1]> & { tinyfused?: { accelerate?: boolean; strictErrors?: boolean } }):
@@ -210,10 +191,8 @@ export declare class AutoModelForImageSegmentation extends OriginalAutoModelForI
 }
 export declare const MODELS: Record<string, { name: string; pooling: 'mean' | 'cls'; rev: string | null; maxLength: number; weights: string }>;
 
-/* v0.2 standalone engines: they load a tinyfused packed plan (.tfw bytes + its JSON manifest, written by the
- * tinyfused-metal / tinyfused-cuda packers) or named float tensors, not a transformers.js model id, so there is no
- * original to fall back to and errors reach the caller. Each module loads on first call. Every engine has dispose()
- * (idempotent); its older close() / destroy() name stays. */
+/* Standalone engines load packed weights or named tensors on first use.
+ * They propagate errors directly. Calling dispose() more than once is safe. */
 /** A packed plan: the manifest JSON and the weight bytes it indexes. */
 export interface TinyfusedPack { manifest: Record<string, unknown>; weights: Uint8Array | ArrayBuffer }
 /** Named float tensors (Hugging Face names) with the model's config.json. */

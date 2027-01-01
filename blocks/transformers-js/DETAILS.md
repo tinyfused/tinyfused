@@ -28,17 +28,23 @@ import { pipeline } from "@tinyfused/transformers";   // same call signature as 
   `--legacy-peer-deps` it installs, but calls use your installed Transformers.js.
 - **Node.** The lowest tested version is 24.19.0: there and on 26.15.1 the unit tests pass on Linux. `engines` asks for
   Node 24 or newer.
-- **Which path ran** is on every object this package returns: `.tinyfused.path` (`"tinyfused"` or
-  `"@huggingface/transformers"`) and `.tinyfused.reason`, plus one `console.info` line per load.
-- **Switch back any time:** remove the import (or `npm uninstall @tinyfused/transformers`); nothing else changes.
+- **At load time**, `.tinyfused.path` and `.tinyfused.reason` describe the selected pipeline.
+  An active pipeline can still pass individual requests to Transformers.js.
+- **After inference**, compare `.tinyfused.calls` with its values before the call, where available.
+  An increase in `accelerated` means the primary TinyFused path ran. An increase in `original`
+  means Transformers.js handled the call. Check `.tinyfused.fallbacks` for per-call reasons.
+- **To switch back**, restore the original import.
 
 ## Examples
 
 ```js
 import { pipeline } from "@tinyfused/transformers";   // instead of "@huggingface/transformers"
 const extractor = await pipeline("feature-extraction", "onnx-community/all-MiniLM-L6-v2-ONNX", { device: "webgpu" });
+const before = extractor.tinyfused.calls?.accelerated ?? 0;
 const output = await extractor("This is a simple test.", { pooling: "mean", normalize: true });   // Tensor [1, 384]
-extractor.tinyfused;   // { accelerated: true, reasons: [], calls: { accelerated: 1, original: 0 }, fallbacks: [] }
+const { calls, fallbacks, reason } = extractor.tinyfused;
+console.log((calls?.accelerated ?? 0) - before, calls, fallbacks, reason);
+await extractor.dispose();
 
 const transcriber = await pipeline("automatic-speech-recognition", "Xenova/whisper-tiny.en", { device: "webgpu" });
 const { text } = await transcriber("https://huggingface.co/datasets/Xenova/transformers.js-docs/resolve/main/jfk.wav");
@@ -65,10 +71,9 @@ const { logits } = await reranker(pairs);   // Tensor float32 [docs.length, 1]
 ```
 
 Keep using the tokenizers, `env` and `Tensor` from your installed Transformers.js.
-TinyFused accelerates [supported calls](#compatibility) and delegates other
-calls to Transformers.js. Check `pipe.tinyfused` or the `console.info` message
-at pipeline creation to see which path ran and why. To use the original
-pipeline explicitly, pass `{ tinyfused: { accelerate: false } }`.
+For text embeddings, call `extractor(texts, options)` directly. Some wrappers expose
+the model ID as `extractor.model`. If you need the underlying model object, pass
+`{ tinyfused: { accelerate: false } }` when creating the pipeline to get the original SDK pipeline.
 
 ### DINOv2 Small FP32 in Node and Chrome
 
@@ -321,6 +326,8 @@ The supported call returns a normalized FP32 vector of width 384 per
 string. A batch containing any input longer than 256 tokens including
 special tokens goes to the SDK. Other pooling modes, quantized output,
 unverified exports and custom session options also use the SDK.
+For example, calling `pipe(texts)` without mean pooling and normalization
+increments `calls.original` even on an active MiniLM wrapper.
 `calls.accelerated` counts completed primary calls. `backend` names
 the primary engine. `calls.cpu` is reserved for the optional FP16
 short-text path below. The wrapper exposes the model ID as `pipe.model`.

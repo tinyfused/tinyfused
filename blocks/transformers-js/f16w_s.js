@@ -1,7 +1,7 @@
 // f16w_s.js — DEV copy of f16w_t.js (frozen in the whisper-base rc; never edit it) with the whisper-small pin added
-// (E554, run 80). Same loader, same constant table (q scale 64^-0.5: small has DH 64 = 768 / 12; LN eps f32(1e-5)).
-// The E493 fp16-file quirk (±2^-24 stored as ±2^-23) was measured on base only; for small the gate decides (texts of
-// the f16 path vs the fp32 path), as E494 did.
+//. Same loader, same constant table (q scale 64^-0.5: small has DH 64 = 768 / 12; LN eps f32(1e-5)).
+// The fp16-file quirk (±2^-24 stored as ±2^-23) was measured on base only; for small the gate decides (texts of
+// the f16 path vs the fp32 path), as did.
 // SPDX-License-Identifier: MIT
 import { F16, f16Lut as lut } from './onnx_tap.js';
 export const PINS = {
@@ -26,5 +26,5 @@ export async function loadF16T(model, get, { loadEnc, loadDec }) {
   if (e16.byteLength !== P.enc || d16.byteLength !== P.dec) throw new Error(`f16 file sizes ${e16.byteLength} / ${d16.byteLength} differ from the pinned files`);
   let encW, decW;
   F16.hook = hookT(); try { encW = loadEnc(e16); decW = loadDec(d16); } finally { F16.hook = null; }
-  return { encW, decW, rev: P.rev, weightsInfo: { weights: 'f16', rev: P.rev, bytes: e16.byteLength + d16.byteLength, patch: 'none (E493b)' } };
+  return { encW, decW, rev: P.rev, weightsInfo: { weights: 'f16', rev: P.rev, bytes: e16.byteLength + d16.byteLength, patch: 'none' } };
 }

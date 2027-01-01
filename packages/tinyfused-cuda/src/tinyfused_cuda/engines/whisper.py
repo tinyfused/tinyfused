@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np  # type: ignore[import-not-found]
 from tinyfused_runtime import _ctranslate2, _openai_whisper, _whisper_loader
+from tinyfused_runtime._dropin_shared import MEMORY_FULL, none_if_full
 from tinyfused_runtime._env import resolve_weight_quant
 from tinyfused_runtime.engines import whisper as _shared
 
@@ -522,11 +523,13 @@ class _BCFeatureExtractor:
             and waveform.ndim == 1
             and 200 < waveform.size <= _LONGEST_MEL
         ):
-            filters = self._filters_for_card()
+            filters = none_if_full(self._filters_for_card)
         if filters is None:
             return self._base(waveform, padding=padding, chunk_length=chunk_length)
         start = time.perf_counter()
-        features = self._core.log_mel_of_faster_whisper(waveform, filters)
+        features = none_if_full(lambda: self._core.log_mel_of_faster_whisper(waveform, filters))
+        if features is None:
+            return self._base(waveform, padding=padding, chunk_length=chunk_length)
         self._tel["total_ms_mel"] += (time.perf_counter() - start) * 1e3
         return features
 
@@ -588,7 +591,9 @@ def _make_vad_call(activation: Activation) -> Any:
                     reason = "voice detector did not load"
             if reason is not None:
                 return delegate(record, original, reason, self, audio, *options)
-            out = _speech_probabilities(kernels, audio)
+            out = none_if_full(lambda: _speech_probabilities(kernels, audio))
+            if out is None:
+                return delegate(record, original, MEMORY_FULL, self, audio, *options)
             count_accelerated(record)
             return out
 
@@ -634,13 +639,18 @@ class _BareCudaCT2Proxy(_shared.CT2ProxyBase):
         import ctranslate2
 
         if output.states is None:
-            with self._core._lock:
-                states = []
-                for window in range(len(output.mel_view)):
-                    self._ensure_encoding(output, window)
-                    states.append(self._core.read_encoding())
-            output.states = np.stack(states)
+            output.states = none_if_full(lambda: self._read_encodings(output))
+        if output.states is None:
+            return self._stock_encode(output.mel_view)
         return ctranslate2.StorageView.from_array(output.states)
+
+    def _read_encodings(self, output: _BCEncodedAudio) -> np.ndarray:
+        with self._core._lock:
+            states = []
+            for window in range(len(output.mel_view)):
+                self._ensure_encoding(output, window)
+                states.append(self._core.read_encoding())
+        return np.stack(states)
 
     def _decode_prompts(
         self, encoder_output: _BCEncodedAudio, prompts: List[List[int]], beam_size: int, search: tuple[Any, ...]

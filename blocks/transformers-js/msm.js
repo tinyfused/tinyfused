@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Weights: Xenova/ms-marco-MiniLM-L-6-v2 onnx/model_fp16.onnx (45.6 MB; the fp16 export of cross-encoder/ms-marco-
 // MiniLM-L6-v2, Apache-2.0), read in the page; nothing redistributed. Kernels: emb_kernels.js (= tinyfused embedders
-// r5, byte-identical) + ce_kernels.js. Config frozen from E500–E505: fma GEMMs with f16 multiplies, packed rows without
+// r5, byte-identical) + ce_kernels.js. Config frozen from –fma GEMMs with f16 multiplies, packed rows without
 // padding, last layer on CLS rows only, attention with staged key validity at key chunk 32.
 //   import { createCrossEncoder } from './msm.js';
 //   const ce = await createCrossEncoder();                       // rejects with a plain message if WebGPU / f16 / subgroups are missing
@@ -14,12 +14,12 @@ import { ownDevice } from './tf_status.js';
 export const MODEL = { id: 'Xenova/ms-marco-MiniLM-L-6-v2', rev: 'a09144355adeed5f58c8ed011d209bf8ee5a1fec', file: 'onnx/model_fp16.onnx', bytes: 45609313,
   source: 'cross-encoder/ms-marco-MiniLM-L6-v2', licence: 'apache-2.0', tokenizer: 'cross-encoder/ms-marco-MiniLM-L6-v2' };
 export const MODEL_URL = `https://huggingface.co/${MODEL.id}/resolve/${MODEL.rev}/${MODEL.file}`;
-// E800 (gated config, E798): the fp32 original itself — exact weights, f32 math; the only file read with f32Only.
+// (gated config): the fp32 original itself — exact weights, f32 math; the only file read with f32Only.
 export const MODEL32 = { id: 'cross-encoder/ms-marco-MiniLM-L6-v2', rev: '233902d25c440f23af6f7d6e94d2946bac0bee0a', file: 'onnx/model.onnx', licence: 'apache-2.0' };
 export const MODEL32_URL = `https://huggingface.co/${MODEL32.id}/resolve/${MODEL32.rev}/${MODEL32.file}`;
 
 // What this build needs, checked before anything is downloaded. → { ok, missing: [...], adapter }
-// E803: { f32Only: true } (the gated config) has no f16 types in any kernel → shader-f16 is not needed.
+// { f32Only: true } (the gated config) has no f16 types in any kernel → shader-f16 is not needed.
 export async function checkSupport({ f32Only = false } = {}) {
   const missing = [];
   if (typeof navigator === 'undefined' || !navigator.gpu) return { ok: false, missing: ['WebGPU (navigator.gpu)'] };
@@ -27,7 +27,7 @@ export async function checkSupport({ f32Only = false } = {}) {
   try { adapter = await navigator.gpu.requestAdapter(); } catch (e) {}
   if (!adapter) return { ok: false, missing: ['a WebGPU adapter'] };
   if (!f32Only && !adapter.features.has('shader-f16')) missing.push("the 'shader-f16' feature");
-  // E1041 (run 281): `subgroups` is optional — without it (Safari 26.1) the attention uses its subgroups-free reductions
+  // `subgroups` is optional — without it (Safari 26.1) the attention uses its subgroups-free reductions
   const info = adapter.info || {};
   if (adapter.features.has('subgroups') && info.subgroupMinSize !== undefined && info.subgroupMinSize < 4) missing.push(`subgroups of at least 4 lanes (adapter minimum ${info.subgroupMinSize})`);
   if (adapter.limits.maxComputeWorkgroupStorageSize < 16384 || adapter.limits.maxStorageBuffersPerShaderStage < 9) missing.push('workgroup storage ≥ 16 KB and ≥ 9 storage buffers per stage');
@@ -56,7 +56,7 @@ export async function createCrossEncoder(opts = {}) {
   const adapter = sup.adapter, l = adapter.limits;
   // the device we create is ours: destroyed if the build fails, and by release()
   return ownDevice(adapter, { requiredFeatures: [...(adapter.features.has('shader-f16') ? ['shader-f16'] : []), ...(adapter.features.has('subgroups') ? ['subgroups'] : [])], requiredLimits: { maxStorageBuffersPerShaderStage: Math.min(10, l.maxStorageBuffersPerShaderStage), maxComputeWorkgroupStorageSize: l.maxComputeWorkgroupStorageSize,
-    maxStorageBufferBindingSize: l.maxStorageBufferBindingSize, maxBufferSize: l.maxBufferSize /* E811: S up to ≈ 150 MB on ArguAna */ } },
+    maxStorageBufferBindingSize: l.maxStorageBufferBindingSize, maxBufferSize: l.maxBufferSize /* S up to ≈ 150 MB on ArguAna */ } },
   (device) => buildCrossEncoder(device, adapter, true, opts));
 }
 

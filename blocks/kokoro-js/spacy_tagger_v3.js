@@ -1,9 +1,9 @@
-// spacy_tagger_v3.js — spacy_tagger_v2.js + E847 pad-row pruning (exact).
+// spacy_tagger_v3.js — spacy_tagger_v2.js + pad-row pruning (exact).
 // thinc's with_array(pad P) runs every residual layer on all N + 2P rows (P = window × depth). Layer l (0-based) of
 // `depth` is read only by rows within (depth − 1 − l) × window of the real span, so only rows
 // [P − r·w, P + N + r·w), r = depth − 1 − l, are computed; every computed row does exactly the same f64 operations in
 // the same order as v2 (maxoutLN is per row; pairing in the blocked kernel does not change any accumulator's order),
-// so tags and margins are bitwise identical (E847 checks all 6000 pinned sentences).
+// so tags and margins are bitwise identical (checks all 6000 pinned sentences).
 // SPDX-License-Identifier: MIT
 import { SpacyTagger as SpacyTaggerV2, BASE_NORMS, murmur64A, hashString, murmur3x86_128_u64, wordShape } from './spacy_tagger_v2.js';
 import { unpack } from './msgpack_mini.js';

@@ -147,7 +147,7 @@ static inline MPSMatrix* wrap_mps_buf(id<MTLBuffer> buf, NSUInteger offset, int 
     return [[MPSMatrix alloc] initWithBuffer:buf offset:offset descriptor:d];
 }
 
-struct Chronos2Engine {
+struct Chronos2Engine : tfmetal::Room {
     tfmetal::Context ctx;
     tfmetal::M4Gemm m4;
     tfmetal::ReluLayers relu; // the feed-forward layers
@@ -219,10 +219,19 @@ struct Chronos2Engine {
         return wrap_mps_buf(weights.buf, offset, rows, cols, MPSDataTypeFloat16);
     }
 
+    // After a call that failed, the next one makes its buffers again.
+    int failed(int code) {
+        cap_ctx_bytes = cap_fut_bytes = cap_grp_bytes = cap_out_bytes = 0;
+        cap_B = cap_S = cap_Nfut = 0;
+        drop({ &b_ctx_in, &b_fut_in, &b_grp_start, &b_grp_len, &b_grp_members, &b_out_shared, &b_patches, &b_patch_emb, &b_attn_mask,
+               &b_loc_scale, &b_res, &b_xnorm, &b_qkv, &b_attn, &b_delta, &b_mlp, &b_qraw });
+        return code;
+    }
+
     void ensure_shared(id<MTLBuffer> __strong & buf, size_t& cap, size_t bytes) {
         size_t need = std::max<size_t>(bytes, 4096);
         if (need > cap) {
-            buf = [ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared];
+            buf = kept([ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared]);
             cap = need;
         }
     }
@@ -230,9 +239,9 @@ struct Chronos2Engine {
     void ensure_grp_bufs(int B) {
         size_t need = std::max<size_t>((size_t)B * sizeof(int), 4096);
         if (need > cap_grp_bytes) {
-            b_grp_start   = [ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared];
-            b_grp_len     = [ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared];
-            b_grp_members = [ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared];
+            b_grp_start   = kept([ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared]);
+            b_grp_len     = kept([ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared]);
+            b_grp_members = kept([ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared]);
             cap_grp_bytes = need;
         }
     }
@@ -247,17 +256,17 @@ struct Chronos2Engine {
         int P = cfg.patch_size;
         int out_dim = cfg.num_quantiles * P;
 
-        b_patches   = [ctx.device newBufferWithLength:nM * (3 * P) * 2 options:MTLResourceStorageModePrivate];
-        b_patch_emb = [ctx.device newBufferWithLength:nM * D * 4 options:MTLResourceStorageModePrivate];
-        b_attn_mask = [ctx.device newBufferWithLength:std::max<size_t>(nM, 4096) options:MTLResourceStorageModePrivate];
-        b_loc_scale = [ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * 8, 4096) options:MTLResourceStorageModePrivate];
-        b_res       = [ctx.device newBufferWithLength:nM * D * 4 options:MTLResourceStorageModePrivate];
-        b_xnorm     = [ctx.device newBufferWithLength:nM * D * 2 options:MTLResourceStorageModePrivate];
-        b_qkv       = [ctx.device newBufferWithLength:nM * 3 * D * 2 options:MTLResourceStorageModePrivate];
-        b_attn      = [ctx.device newBufferWithLength:nM * D * 2 options:MTLResourceStorageModePrivate];
-        b_delta     = [ctx.device newBufferWithLength:nM * D * 2 options:MTLResourceStorageModePrivate];
-        b_mlp       = [ctx.device newBufferWithLength:nM * cfg.d_ff * 2 options:MTLResourceStorageModePrivate];
-        b_qraw      = [ctx.device newBufferWithLength:(size_t)nB * nNf * out_dim * 4 options:MTLResourceStorageModePrivate];
+        b_patches   = kept([ctx.device newBufferWithLength:nM * (3 * P) * 2 options:MTLResourceStorageModePrivate]);
+        b_patch_emb = kept([ctx.device newBufferWithLength:nM * D * 4 options:MTLResourceStorageModePrivate]);
+        b_attn_mask = kept([ctx.device newBufferWithLength:std::max<size_t>(nM, 4096) options:MTLResourceStorageModePrivate]);
+        b_loc_scale = kept([ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * 8, 4096) options:MTLResourceStorageModePrivate]);
+        b_res       = kept([ctx.device newBufferWithLength:nM * D * 4 options:MTLResourceStorageModePrivate]);
+        b_xnorm     = kept([ctx.device newBufferWithLength:nM * D * 2 options:MTLResourceStorageModePrivate]);
+        b_qkv       = kept([ctx.device newBufferWithLength:nM * 3 * D * 2 options:MTLResourceStorageModePrivate]);
+        b_attn      = kept([ctx.device newBufferWithLength:nM * D * 2 options:MTLResourceStorageModePrivate]);
+        b_delta     = kept([ctx.device newBufferWithLength:nM * D * 2 options:MTLResourceStorageModePrivate]);
+        b_mlp       = kept([ctx.device newBufferWithLength:nM * cfg.d_ff * 2 options:MTLResourceStorageModePrivate]);
+        b_qraw      = kept([ctx.device newBufferWithLength:(size_t)nB * nNf * out_dim * 4 options:MTLResourceStorageModePrivate]);
 
         cap_B = nB; cap_S = nS; cap_Nfut = nNf;
     }
@@ -410,9 +419,18 @@ struct Chronos2Engine {
             int in_dim = 3 * P;
             int out_dim = Q * P;
 
-            // 1. Copy context (truncated to last context_length) into Shared buffer
             size_t ctx_bytes = (size_t)B * (size_t)L_ctx * sizeof(float);
+            bool has_fut = (fut_cov_ptr != nullptr && L_fut > 0);
+            int L_fut_eff = has_fut ? std::min(L_fut, N_fut * P) : 0;
+            size_t out_bytes = (size_t)B * (size_t)Q * (size_t)H * sizeof(float);
             ensure_shared(b_ctx_in, cap_ctx_bytes, ctx_bytes);
+            ensure_shared(b_fut_in, cap_fut_bytes, has_fut ? (size_t)B * L_fut_eff * sizeof(float) : 4096);
+            if (!all_singleton) ensure_grp_bufs(B);
+            ensure_workspace(B, S, N_fut);
+            ensure_shared(b_out_shared, cap_out_bytes, out_bytes);
+            if (!has_room(g_last_error)) return failed(-1);
+
+            // 1. Copy context (truncated to last context_length) into Shared buffer
             float* ctx_dst = (float*)[b_ctx_in contents];
             if (ctx_tail_off == 0) {
                 std::memcpy(ctx_dst, ctx_ptr, ctx_bytes);
@@ -425,9 +443,6 @@ struct Chronos2Engine {
             }
 
             // Copy optional future_covariates
-            bool has_fut = (fut_cov_ptr != nullptr && L_fut > 0);
-            int L_fut_eff = has_fut ? std::min(L_fut, N_fut * P) : 0;
-            ensure_shared(b_fut_in, cap_fut_bytes, has_fut ? (size_t)B * L_fut_eff * sizeof(float) : 4096);
             if (has_fut) {
                 float* fdst = (float*)[b_fut_in contents];
                 if (L_fut_eff == L_fut) {
@@ -443,7 +458,6 @@ struct Chronos2Engine {
 
             // Build compact group CSR for GroupSelfAttention when !all_singleton
             if (!all_singleton) {
-                ensure_grp_bufs(B);
                 std::unordered_map<int32_t, std::vector<int>> buckets;
                 for (int b = 0; b < B; ++b) {
                     int32_t g = group_ids ? group_ids[b] : b;
@@ -463,10 +477,6 @@ struct Chronos2Engine {
                     }
                 }
             }
-
-            ensure_workspace(B, S, N_fut);
-            size_t out_bytes = (size_t)B * (size_t)Q * (size_t)H * sizeof(float);
-            ensure_shared(b_out_shared, cap_out_bytes, out_bytes);
 
             // Command buffer management for 60 Hz UI guardrail
             if (layers_per_commit == -1) layers_per_commit = tfmetal::layers_per_commit((double)B * S * D * (8.0 * D + 2.0 * cfg.d_ff + 2.0 * S), cfg.num_layers);
@@ -724,10 +734,10 @@ struct Chronos2Engine {
             if ([cb status] == MTLCommandBufferStatusError) {
                 NSError* err = [cb error];
                 g_last_error = err ? std::string([[err localizedDescription] UTF8String]) : "Metal command buffer error";
-                return -2;
+                return failed(-2);
             }
             for (id<MTLCommandBuffer> s : sent_cbs)
-                if (tfmetal::cb_failed(s, g_last_error)) return -2;
+                if (tfmetal::cb_failed(s, g_last_error)) return failed(-2);
 
             if (out_quantiles) {
                 std::memcpy(out_quantiles, [b_out_shared contents], out_bytes);

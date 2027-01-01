@@ -1,4 +1,4 @@
-// tinyfused Moonshine encoder on WebGPU, PARAMETERISED by dims D (build #5, E435; from moon-dev-r1/moon_enc.js, E361–E382).
+// tinyfused Moonshine encoder on WebGPU, PARAMETERISED by dims D (build #5, from moon-dev-r1/moon_enc.js, –).
 // SPDX-License-Identifier: MIT
 // D = { H, NH, HD, ROT, FF, L, theta }. With BASE_DIMS the generated WGSL and the host plan equal moon-dev-r1's (checked
 // bitwise by e435.js). Stem convs as GEMMs (im2col views in loadA), GroupNorm stats fused into conv2's loads, L pre-LN
@@ -197,7 +197,7 @@ export function createEncoder(dev, WE, { dims = BASE_DIMS, TY = 'f32', maxSample
   const U = GPUBufferUsage, mk = (size, extra = 0) => dev.createBuffer({ size: Math.max(16, Math.ceil(size / 16) * 16), usage: U.STORAGE | U.COPY_DST | U.COPY_SRC | extra });
   const up = (arr) => { const b = mk(arr.byteLength); dev.queue.writeBuffer(b, 0, arr); return b; };
   const wUp = (f32) => up(TY === 'f16' ? new Float16Array(f32) : f32);
-  /* E882: without shader-f16 on the device, strip the `enable f16;` headers (all-f32 configs use no f16 type; any left
+  /* without shader-f16 on the device, strip the `enable f16;` headers (all-f32 configs use no f16 type; any left
      would fail to compile → the caller falls back) */
   const noF16 = !dev.features.has('shader-f16'), src = (c) => noF16 ? c.replace(/enable f16;\n/g, '') : c;
   const pipes = new Map(), pipe = (code) => { if (!pipes.has(code)) pipes.set(code, dev.createComputePipeline({ layout: 'auto', compute: { module: dev.createShaderModule({ code: src(code) }), entryPoint: 'main' } })); return pipes.get(code); };

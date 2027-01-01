@@ -279,7 +279,7 @@ static inline MPSMatrix* wrap_mps_buf(id<MTLBuffer> buf, NSUInteger offset, int 
     return [[MPSMatrix alloc] initWithBuffer:buf offset:offset descriptor:d];
 }
 
-struct TsForecasterEngine {
+struct TsForecasterEngine : tfmetal::Room {
     std::atomic<uint64_t> patchtst_calls{0};
     tfmetal::Context ctx;
     tfmetal::M4Gemm m4;
@@ -447,10 +447,22 @@ struct TsForecasterEngine {
         return wrap_mps_buf(weights.buf, offset, rows, cols, MPSDataTypeFloat16);
     }
 
+    // After a call that failed, the next one makes its buffers and tables again.
+    int failed(int code) {
+        cap_in_bytes = cap_mask_bytes = cap_out_bytes = 0;
+        cb_cap_B = cb_cap_S = cb_B = cb_S = pt_cap_B = 0;
+        drop({ &b_in_shared, &b_mask_shared, &b_out_shared, &b_cb_rel, &b_cb_keys, &b_cb_patches, &b_cb_patch_emb, &b_cb_attn_mask,
+               &b_cb_loc_scale, &b_cb_enc_res, &b_cb_enc_xnorm, &b_cb_enc_qkv, &b_cb_enc_attn, &b_cb_enc_delta, &b_cb_enc_mlp,
+               &b_cb_enc_out, &b_cb_dec_res, &b_cb_dec_xnorm, &b_cb_dec_tmp, &b_cb_dec_attn, &b_cb_dec_delta, &b_cb_dec_mlp, &b_cb_qraw,
+               &b_pt_loc_scale, &b_pt_res, &b_pt_cls_res, &b_pt_xnorm, &b_pt_qkv, &b_pt_attn, &b_pt_delta, &b_pt_mlp, &b_pt_pooled,
+               &b_pt_head_raw });
+        return code;
+    }
+
     void ensure_shared(id<MTLBuffer> __strong & buf, size_t& cap, size_t bytes) {
         size_t need = std::max<size_t>(bytes, 4096);
         if (need > cap) {
-            buf = [ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared];
+            buf = kept([ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared]);
             cap = need;
         }
     }
@@ -465,25 +477,25 @@ struct TsForecasterEngine {
         int P = cfg.patch_length;
         int out_dim = cfg.num_quantiles * cfg.prediction_length;
 
-        b_cb_patches   = [ctx.device newBufferWithLength:std::max<size_t>(nM * (2 * P) * 2, 4096) options:MTLResourceStorageModePrivate];
-        b_cb_patch_emb = [ctx.device newBufferWithLength:std::max<size_t>(nM * D * 4, 4096) options:MTLResourceStorageModePrivate];
-        b_cb_attn_mask = [ctx.device newBufferWithLength:std::max<size_t>(nM * 4, 4096) options:MTLResourceStorageModePrivate];
-        b_cb_loc_scale = [ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * 8, 4096) options:MTLResourceStorageModePrivate];
-        b_cb_enc_res   = [ctx.device newBufferWithLength:nM * D * 4 options:MTLResourceStorageModePrivate];
-        b_cb_enc_xnorm = [ctx.device newBufferWithLength:nM * D * 2 options:MTLResourceStorageModePrivate];
-        b_cb_enc_qkv   = [ctx.device newBufferWithLength:nM * (3 * inner_dim) * 2 options:MTLResourceStorageModePrivate];
-        b_cb_enc_attn  = [ctx.device newBufferWithLength:nM * inner_dim * 2 options:MTLResourceStorageModePrivate];
-        b_cb_enc_delta = [ctx.device newBufferWithLength:nM * D * 2 options:MTLResourceStorageModePrivate];
-        b_cb_enc_mlp   = [ctx.device newBufferWithLength:nM * cfg.d_ff * 2 options:MTLResourceStorageModePrivate];
-        b_cb_enc_out   = [ctx.device newBufferWithLength:nM * D * 2 options:MTLResourceStorageModePrivate];
+        b_cb_patches   = kept([ctx.device newBufferWithLength:std::max<size_t>(nM * (2 * P) * 2, 4096) options:MTLResourceStorageModePrivate]);
+        b_cb_patch_emb = kept([ctx.device newBufferWithLength:std::max<size_t>(nM * D * 4, 4096) options:MTLResourceStorageModePrivate]);
+        b_cb_attn_mask = kept([ctx.device newBufferWithLength:std::max<size_t>(nM * 4, 4096) options:MTLResourceStorageModePrivate]);
+        b_cb_loc_scale = kept([ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * 8, 4096) options:MTLResourceStorageModePrivate]);
+        b_cb_enc_res   = kept([ctx.device newBufferWithLength:nM * D * 4 options:MTLResourceStorageModePrivate]);
+        b_cb_enc_xnorm = kept([ctx.device newBufferWithLength:nM * D * 2 options:MTLResourceStorageModePrivate]);
+        b_cb_enc_qkv   = kept([ctx.device newBufferWithLength:nM * (3 * inner_dim) * 2 options:MTLResourceStorageModePrivate]);
+        b_cb_enc_attn  = kept([ctx.device newBufferWithLength:nM * inner_dim * 2 options:MTLResourceStorageModePrivate]);
+        b_cb_enc_delta = kept([ctx.device newBufferWithLength:nM * D * 2 options:MTLResourceStorageModePrivate]);
+        b_cb_enc_mlp   = kept([ctx.device newBufferWithLength:nM * cfg.d_ff * 2 options:MTLResourceStorageModePrivate]);
+        b_cb_enc_out   = kept([ctx.device newBufferWithLength:nM * D * 2 options:MTLResourceStorageModePrivate]);
 
-        b_cb_dec_res   = [ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * D * 4, 4096) options:MTLResourceStorageModePrivate];
-        b_cb_dec_xnorm = [ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * D * 2, 4096) options:MTLResourceStorageModePrivate];
-        b_cb_dec_tmp   = [ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * inner_dim * 2, 4096) options:MTLResourceStorageModePrivate];
-        b_cb_dec_attn  = [ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * inner_dim * 2, 4096) options:MTLResourceStorageModePrivate];
-        b_cb_dec_delta = [ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * D * 2, 4096) options:MTLResourceStorageModePrivate];
-        b_cb_dec_mlp   = [ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * cfg.d_ff * 2, 4096) options:MTLResourceStorageModePrivate];
-        b_cb_qraw      = [ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * out_dim * 4, 4096) options:MTLResourceStorageModePrivate];
+        b_cb_dec_res   = kept([ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * D * 4, 4096) options:MTLResourceStorageModePrivate]);
+        b_cb_dec_xnorm = kept([ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * D * 2, 4096) options:MTLResourceStorageModePrivate]);
+        b_cb_dec_tmp   = kept([ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * inner_dim * 2, 4096) options:MTLResourceStorageModePrivate]);
+        b_cb_dec_attn  = kept([ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * inner_dim * 2, 4096) options:MTLResourceStorageModePrivate]);
+        b_cb_dec_delta = kept([ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * D * 2, 4096) options:MTLResourceStorageModePrivate]);
+        b_cb_dec_mlp   = kept([ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * cfg.d_ff * 2, 4096) options:MTLResourceStorageModePrivate]);
+        b_cb_qraw      = kept([ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * out_dim * 4, 4096) options:MTLResourceStorageModePrivate]);
 
         cb_cap_B = nB;
         cb_cap_S = nS;
@@ -497,16 +509,16 @@ struct TsForecasterEngine {
         int D = cfg.d_model;
         int head_in = (cfg.pooling_type == 3) ? (cfg.num_patches * D) : D;
 
-        b_pt_loc_scale = [ctx.device newBufferWithLength:std::max<size_t>(nBC * 8, 4096) options:MTLResourceStorageModeShared];
-        b_pt_res       = [ctx.device newBufferWithLength:nM * D * 4 options:MTLResourceStorageModePrivate];
-        b_pt_cls_res   = [ctx.device newBufferWithLength:std::max<size_t>(nBC * D * 4, 4096) options:MTLResourceStorageModePrivate];
-        b_pt_xnorm     = [ctx.device newBufferWithLength:nM * D * cfg.projection_bytes() options:MTLResourceStorageModePrivate];
-        b_pt_qkv       = [ctx.device newBufferWithLength:nM * (3 * D) * cfg.projection_bytes() options:MTLResourceStorageModePrivate];
-        b_pt_attn      = [ctx.device newBufferWithLength:nM * D * cfg.projection_bytes() options:MTLResourceStorageModePrivate];
-        b_pt_delta     = [ctx.device newBufferWithLength:nM * D * cfg.projection_bytes() options:MTLResourceStorageModePrivate];
-        b_pt_mlp       = [ctx.device newBufferWithLength:nM * cfg.d_ff * cfg.projection_bytes() options:MTLResourceStorageModePrivate];
-        b_pt_pooled    = [ctx.device newBufferWithLength:std::max<size_t>(nBC * head_in * cfg.projection_bytes(), 4096) options:MTLResourceStorageModePrivate];
-        b_pt_head_raw  = [ctx.device newBufferWithLength:std::max<size_t>(nBC * cfg.prediction_length * 4, 4096) options:MTLResourceStorageModePrivate];
+        b_pt_loc_scale = kept([ctx.device newBufferWithLength:std::max<size_t>(nBC * 8, 4096) options:MTLResourceStorageModeShared]);
+        b_pt_res       = kept([ctx.device newBufferWithLength:nM * D * 4 options:MTLResourceStorageModePrivate]);
+        b_pt_cls_res   = kept([ctx.device newBufferWithLength:std::max<size_t>(nBC * D * 4, 4096) options:MTLResourceStorageModePrivate]);
+        b_pt_xnorm     = kept([ctx.device newBufferWithLength:nM * D * cfg.projection_bytes() options:MTLResourceStorageModePrivate]);
+        b_pt_qkv       = kept([ctx.device newBufferWithLength:nM * (3 * D) * cfg.projection_bytes() options:MTLResourceStorageModePrivate]);
+        b_pt_attn      = kept([ctx.device newBufferWithLength:nM * D * cfg.projection_bytes() options:MTLResourceStorageModePrivate]);
+        b_pt_delta     = kept([ctx.device newBufferWithLength:nM * D * cfg.projection_bytes() options:MTLResourceStorageModePrivate]);
+        b_pt_mlp       = kept([ctx.device newBufferWithLength:nM * cfg.d_ff * cfg.projection_bytes() options:MTLResourceStorageModePrivate]);
+        b_pt_pooled    = kept([ctx.device newBufferWithLength:std::max<size_t>(nBC * head_in * cfg.projection_bytes(), 4096) options:MTLResourceStorageModePrivate]);
+        b_pt_head_raw  = kept([ctx.device newBufferWithLength:std::max<size_t>(nBC * cfg.prediction_length * 4, 4096) options:MTLResourceStorageModePrivate]);
 
         pt_cap_B = nB;
     }
@@ -752,9 +764,16 @@ struct TsForecasterEngine {
             int M_p = B * N_patch;
             int M_enc = B * S_enc;
 
-            // Copy truncated context (and optional mask) into shared buffers
             size_t ctx_bytes = (size_t)B * (size_t)L_ctx * sizeof(float);
+            size_t out_bytes = (size_t)B * (size_t)Q * (size_t)H_out * sizeof(float);
+            bool has_mask = (mask_ptr != nullptr);
             ensure_shared(b_in_shared, cap_in_bytes, ctx_bytes);
+            ensure_shared(b_mask_shared, cap_mask_bytes, has_mask ? ctx_bytes : 4096);
+            ensure_cb_workspace(B, S_enc);
+            ensure_shared(b_out_shared, cap_out_bytes, out_bytes);
+            if (!has_room(g_last_error)) return failed(-1);
+
+            // Copy truncated context (and optional mask) into shared buffers
             float* ctx_dst = (float*)[b_in_shared contents];
             if (ctx_tail_off == 0) {
                 std::memcpy(ctx_dst, ctx_ptr, ctx_bytes);
@@ -766,8 +785,6 @@ struct TsForecasterEngine {
                 }
             }
 
-            bool has_mask = (mask_ptr != nullptr);
-            ensure_shared(b_mask_shared, cap_mask_bytes, has_mask ? ctx_bytes : 4096);
             if (has_mask) {
                 float* mdst = (float*)[b_mask_shared contents];
                 if (ctx_tail_off == 0) {
@@ -780,10 +797,6 @@ struct TsForecasterEngine {
                     }
                 }
             }
-
-            ensure_cb_workspace(B, S_enc);
-            size_t out_bytes = (size_t)B * (size_t)Q * (size_t)H_out * sizeof(float);
-            ensure_shared(b_out_shared, cap_out_bytes, out_bytes);
 
             bool split_60hz = (layers_per_commit == -2);
             id<MTLCommandBuffer> cb = [ctx.queue commandBuffer];
@@ -813,7 +826,7 @@ struct TsForecasterEngine {
             const NSUInteger rms_tpg = (NSUInteger)tfmetal::norm_threads(M_enc, D);
             if (!prepare_cb_attention(B, S_enc)) {
                 g_last_error = "No memory for the tables of the attention";
-                return -1;
+                return failed(-1);
             }
             // Everything in one encoder. Where the products need MPS (before Metal 4), only for calls so small that its encoders cost more.
             const bool use_fused_enc = m4.ready || M_enc <= 512;
@@ -989,7 +1002,7 @@ struct TsForecasterEngine {
                 tfmetal::wait_until_done(cb);
 
                 if (tfmetal::cb_chain_failed(cb, sent_cbs, g_last_error)) {
-                    return -2;
+                    return failed(-2);
                 }
                 std::memcpy(out_quantiles, [b_out_shared contents], out_bytes);
                 return 0;
@@ -1262,7 +1275,7 @@ struct TsForecasterEngine {
             tfmetal::wait_until_done(cb);
 
             if (tfmetal::cb_chain_failed(cb, sent_cbs, g_last_error)) {
-                return -2;
+                return failed(-2);
             }
             std::memcpy(out_quantiles, [b_out_shared contents], out_bytes);
             return 0;
@@ -1346,17 +1359,18 @@ struct TsForecasterEngine {
 
             size_t in_bytes = (size_t)B * (size_t)L * (size_t)C * sizeof(float);
             ensure_shared(b_in_shared, cap_in_bytes, in_bytes);
-            std::memcpy([b_in_shared contents], past_ptr, in_bytes);
 
             bool has_mask = (mask_ptr != nullptr);
             ensure_shared(b_mask_shared, cap_mask_bytes, has_mask ? in_bytes : 4096);
-            if (has_mask) {
-                std::memcpy([b_mask_shared contents], mask_ptr, in_bytes);
-            }
 
             ensure_pt_workspace(B);
             size_t out_bytes = (size_t)B * (size_t)H_pred * (size_t)C * sizeof(float);
             ensure_shared(b_out_shared, cap_out_bytes, out_bytes);
+            if (!has_room(g_last_error)) return failed(-1);
+            std::memcpy([b_in_shared contents], past_ptr, in_bytes);
+            if (has_mask) {
+                std::memcpy([b_mask_shared contents], mask_ptr, in_bytes);
+            }
 
             bool split_60hz = (layers_per_commit == -2);
             id<MTLCommandBuffer> cb = [ctx.queue commandBuffer];
@@ -1638,7 +1652,7 @@ struct TsForecasterEngine {
             tfmetal::wait_until_done(cb);
 
             if (tfmetal::cb_chain_failed(cb, sent_cbs, g_last_error)) {
-                return -2;
+                return failed(-2);
             }
             std::memcpy(out_pred, [b_out_shared contents], out_bytes);
             if (out_loc && out_scale) {
@@ -1747,7 +1761,11 @@ void* tf_tsf_create(const char* msl_path, const char* tfw_path) {
             return nullptr;
         }
 
-        eng->b_dummy = [eng->ctx.device newBufferWithLength:256 options:MTLResourceStorageModePrivate];
+        eng->b_dummy = eng->kept([eng->ctx.device newBufferWithLength:256 options:MTLResourceStorageModePrivate]);
+        if (!eng->has_room(g_last_error)) {
+            tf_tsf_destroy(eng);
+            return nullptr;
+        }
 
         auto make_gemm_pso = [&](NSString* fn, int epi, bool has_bias) -> id<MTLComputePipelineState> {
             return tfmetal::make_pipeline(eng->ctx, fn, &epi, 1, &has_bias, 1, 1, 0);

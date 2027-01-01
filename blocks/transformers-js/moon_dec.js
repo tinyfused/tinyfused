@@ -1,4 +1,4 @@
-// tinyfused Moonshine base decoder on WebGPU, M streams per step (dev, E368).
+// tinyfused Moonshine base decoder on WebGPU, M streams per step.
 // SPDX-License-Identifier: MIT
 // One step = embed gather → 8 × [LN+QKV GEMM, RoPE + KV-cache write + causal self-attention, dense+resid, LN+cross-q,
 // cross-attention over each stream's own encoder frames, cross-dense+resid, LN+up GEMM+bias+SwiGLU, down+bias+resid]
@@ -64,15 +64,15 @@ ${ms.map((m) => `  red[li] = a${m}; workgroupBarrier();
 }`;
 }
 
-// subgroup small-M GEMM (E370): WG 256 = 256 / sgs subgroups; subgroup s owns column group col4 = wg.x · nsg + s; its
+// subgroup small-M GEMM: WG 256 = 256 / sgs subgroups; subgroup s owns column group col4 = wg.x · nsg + s; its
 // lanes split K (k = lane + sgs · i) and reduce with subgroupAdd — no barrier tree. W packed per col4, k-contiguous:
 // Wp[col4][k] (vec4<TY>) → a subgroup load is one contiguous span. x staged in shared memory in KC chunks (LN fused).
 // nsg is baked for sgs = 32 (Apple); the kernel guards on the runtime subgroup_size and the host checks it first.
 export function smallGemmSG({ M, K, N, TY = 'f16', ln = false, epi = 'plain', eps = 1e-5, SGS = 32, xg = false, fold = false }) {
   if (M > 16) throw new Error('M ≤ 16'); if (K % KC) throw new Error('K % 208');
-  // fold (E372, needs xg + ln): W packed as diag(g) · W, Cs = column sums of it; y = rs · (x · W' − mean · Cs)
+  // fold (needs xg + ln): W packed as diag(g) · W, Cs = column sums of it; y = rs · (x · W' − mean · Cs)
   fold = fold && xg && ln;
-  const N4 = N / 4, NSG = 256 / SGS, ms = [...Array(M).keys()], XC = xg ? 1 : K === H ? H : KC;   // K = 416: stage it whole; xg: x read from global (E371)
+  const N4 = N / 4, NSG = 256 / SGS, ms = [...Array(M).keys()], XC = xg ? 1 : K === H ? H : KC;   // K = 416: stage it whole; xg: x read from global
   const yT = epi === 'swigluB' ? 'vec2f' : 'vec4f';
   const write = (m) => { const i = `${m}u * N4 + col4`;
     if (epi === 'plain') return `y[${i}] = v;`;
@@ -121,7 +121,7 @@ ${ms.map((m) => `      a${m} = fma(vec4f(xs[${m * XC}u + kk]), w, a${m});`).join
 ${ms.map((m) => `  { let v = ${fold ? `(subgroupAdd(a${m}) - vec4f(mr[${m}].x) * Cs[min(col4, N4 - 1u)]) * mr[${m}].y` : `subgroupAdd(a${m})`}; if (lane == 0u && live) { ${write(m)} } }`).join('\n')}
 }`;
 }
-// E377 vectorised-k subgroup GEMM: x read as vec4 along k from global (xin: array<vec4f>), lane owns k4 = lane + 32 i
+// vectorised-k subgroup GEMM: x read as vec4 along k from global (xin: array<vec4f>), lane owns k4 = lane + 32 i
 // (4 consecutive k), W packed as packSG (Wp[col4][k]) so a lane reads 4 consecutive vec4. LN folded (fold) or none.
 export function smallGemmV({ M, K, N, TY = 'f16', ln = false, epi = 'plain', eps = 1e-5 }) {
   const N4 = N / 4, K4 = K / 4, ms = [...Array(M).keys()], fold = ln;
@@ -227,7 +227,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   if (li < ${HD}u) { O[m * ${H}u + h * ${HD}u + li] = (red[li] + red[li + ${HD}u] + red[li + ${2 * HD}u] + red[li + ${3 * HD}u]) / zt; }
 }`;
 
-// E373 layout 'f16t': per (layer, stream, head) Kᵀ [52][TM] then (after all K) V [TM][52], f16. Lanes = keys in the
+// layout 'f16t': per (layer, stream, head) Kᵀ [52][TM] then (after all K) V [TM][52], f16. Lanes = keys in the
 // score loop (coalesced), lanes = dims in the P·V loop. Repacked once per batch from the f32 GEMM output.
 const ckvRepack = (M, TM) => /* wgsl */ `
 enable f16;
@@ -269,9 +269,9 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   if (li < ${HD}u) { O[m * ${H}u + h * ${HD}u + li] = (red[li] + red[li + ${HD}u] + red[li + ${2 * HD}u] + red[li + ${3 * HD}u]) / zt; }
 }`;
 
-// E374 layout 'dense': streams' encoder rows packed back to back (stream m = rows off[m] .. off[m] + T[m]); cross K / V
+// layout 'dense': streams' encoder rows packed back to back (stream m = rows off[m].. off[m] + T[m]); cross K / V
 // written by the GEMM epilogue straight as f16: Kᵀ [l][h][d][RC], V [l][h][RC][d]. Same per-element math as 'f16t'.
-// rows are m + P.a (P.a = 0 for a batch setup; = the slot's first row for a slot refill, E379)
+// rows are m + P.a (P.a = 0 for a batch setup; = the slot's first row for a slot refill)
 const ckvEpiDense = (RC) => `let l = n / 832u; let w = n % 832u; let h = (w % 416u) / 52u; let d = w % 52u; let mr = m + P.a;
       if (w < 416u) { Out[((l * 8u + h) * 52u + d) * ${RC}u + mr] = f16(v); } else { Out[${64 * HD * RC}u + ((l * 8u + h) * ${RC}u + mr) * 52u + d] = f16(v); }`;
 const crossAttnD = (RC, TMAX, l) => /* wgsl */ `
@@ -338,7 +338,7 @@ ${ms.map((m) => `  lr[li] = d${m}; workgroupBarrier();
   workgroupBarrier();`).join('\n')}
 }`; };
 
-// E383 variants: TPT tokens per thread (register blocking: one shared x read serves TPT tokens), PT lanes per token with
+// variants: TPT tokens per thread (register blocking: one shared x read serves TPT tokens), PT lanes per token with
 // interleaved chunks c = k·PT + part (adjacent lanes read adjacent 8-byte f16 chunks), lane sums by subgroupShuffleXor.
 // Same LN prologue as logitsM. Summation order differs from logitsM → not bitwise; checked by ids.
 const logitsG = (M, eps, ET, TPT, PT) => { const ms = [...Array(M).keys()], ts = [...Array(TPT).keys()], G = 256 / PT, TW = G * TPT, KI = 104 / PT;
@@ -403,7 +403,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
 }`;
 
 // --- host ----------------------------------------------------------------------------------------------------------
-export function createDecoder(dev, WD, { M, ML, TM, TY = 'f16', CT = 'f32', eps = 1e-5, C4 = {}, gemmK = 'red', RC = 8192, TMAX = 1536, LG = M > 1 ? '4x4' : 'v0' } = {}) {   // E383: 4x4 kept for M > 1; M 1 is bandwidth-bound (v0 = 4x4)
+export function createDecoder(dev, WD, { M, ML, TM, TY = 'f16', CT = 'f32', eps = 1e-5, C4 = {}, gemmK = 'red', RC = 8192, TMAX = 1536, LG = M > 1 ? '4x4' : 'v0' } = {}) {   // 4x4 kept for M > 1; M 1 is bandwidth-bound (v0 = 4x4)
   const U = GPUBufferUsage, mk = (size) => dev.createBuffer({ size: Math.max(16, Math.ceil(size / 16) * 16), usage: U.STORAGE | U.COPY_DST | U.COPY_SRC });
   const up = (arr) => { const b = mk(arr.byteLength); dev.queue.writeBuffer(b, 0, arr); return b; };
   const wUp = (f32) => up(TY === 'f16' ? new Float16Array(f32) : f32);
@@ -431,7 +431,7 @@ export function createDecoder(dev, WD, { M, ML, TM, TY = 'f16', CT = 'f32', eps 
     for (let r = 0; r < H; r++) { cw.set(k.subarray(r * H, r * H + H), r * cg.NP + l * 832); cw.set(v.subarray(r * H, r * H + H), r * cg.NP + l * 832 + H); } }
   const cPl = pipe(cg.code), cU = dev.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST }), dmy = mk(16), dmy2 = mk(16);
   const cwB = wUp(cw), cBg = bg(cPl, [[0, encB], [1, cwB], [2, dmy], [3, dmy2], [4, dense ? ckvH : ckvB], [5, cU]]);
-  // E379 slots: slot s owns rows [s · SR, (s + 1) · SR); one uniform + bind group per slot so refills can share a submit
+  // slots: slot s owns rows [s · SR, (s + 1) · SR); one uniform + bind group per slot so refills can share a submit
   const SR = dense ? Math.floor(RC / M) : 0;
   const sU = dense ? Array.from({ length: M }, () => dev.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST })) : [];
   const sBg = sU.map((u) => bg(cPl, [[0, encB], [1, cwB], [2, dmy], [3, dmy2], [4, ckvH], [5, u]]));
@@ -439,7 +439,7 @@ export function createDecoder(dev, WD, { M, ML, TM, TY = 'f16', CT = 'f32', eps 
   const steps = [], lnHost = new Map();
   const sg =(spec, Wf32, ents) => {
     if (gemmK === 'sgv' && !spec.ln) { const pl = pipe(smallGemmV({ M, TY, eps, ...spec })); steps.push({ pl, bg: bg(pl, [[1, wUp(packSG(Wf32, spec.K, spec.N))], ...ents]), grid: [Math.ceil(spec.N / 4 / 8), 1] }); return; }
-    if ((gemmK === 'sgf' || gemmK === 'sgv') && spec.ln) {   // E372: LN folded into the weights; no-LN kinds use 'sgx'
+    if ((gemmK === 'sgf' || gemmK === 'sgv') && spec.ln) {   // LN folded into the weights; no-LN kinds use 'sgx'
       const gB = ents.find((e) => e[0] === 4)[1], g = lnHost.get(gB), Wf = new Float32Array(Wf32.length);
       for (let k = 0; k < spec.K; k++) for (let n = 0; n < spec.N; n++) Wf[k * spec.N + n] = Wf32[k * spec.N + n] * g[k];
       const Wr = TY === 'f16' ? Float32Array.from(new Float16Array(Wf)) : Wf, Cs = new Float64Array(spec.N);
@@ -467,7 +467,7 @@ export function createDecoder(dev, WD, { M, ML, TM, TY = 'f16', CT = 'f32', eps 
       sg({ kind: 'up', K: H, N: 2 * FF, ln: true, epi: 'swigluB' }, Wi, [[0, xB], [2, fB], [4, LN('final_layernorm')], [5, up(bi)]]); }
     sg({ kind: 'down', K: FF, N: H, epi: 'residB' }, mmW(P + 'mlp/down_proj'), [[0, fB], [2, xB], [5, up(mmB(P + 'mlp/down_proj'))]]);
   }
-  { const [lt, lp] = LG === 'v0' ? [0, 0] : LG.split('x').map(Number);   // LG 'v0' | '<TPT>x<PT>' (E383)
+  { const [lt, lp] = LG === 'v0' ? [0, 0] : LG.split('x').map(Number);   // LG 'v0' | '<TPT>x<PT>'
     const pl = pipe(LG === 'v0' ? logitsM(M, eps, TY) : logitsG(M, eps, TY, lt, lp));
     steps.push({ pl, bg: bg(pl, [[0, xB], [1, EB], [2, lgB], [4, up(G('model.decoder.norm.weight'))]]), grid: [LG === 'v0' ? V / 64 : V / (256 / lp * lt), 1] }); }
   { const pl = pipe(argmaxK(M)); steps.push({ pl, bg: bg(pl, [[0, lgB], [1, idsB], [2, posB]]), grid: [M, 1] }); }
@@ -491,9 +491,9 @@ export function createDecoder(dev, WD, { M, ML, TM, TY = 'f16', CT = 'f32', eps 
       ps.end();
     },
     SR,
-    // E379 continuous batching: (re)start slot s on a new clip — src { buf, off, T } (encoder output rows, f32 [T][416]).
+    // continuous batching: (re)start slot s on a new clip — src { buf, off, T } (encoder output rows, f32 [T][416]).
     // Resets that slot's pos / ids[0]; other slots keep decoding. All writes are queue writes + commands in `enc`.
-    fillSlot(enc, s, src, r0 = s * SR) {   // E872: r0 = the slot's first row in the shared cross-K/V pool (default: fixed slots)
+    fillSlot(enc, s, src, r0 = s * SR) {   // r0 = the slot's first row in the shared cross-K/V pool (default: fixed slots)
       if (!dense) throw new Error('fillSlot needs CT dense'); if (src.T > TMAX || r0 + src.T > RC || (arguments.length < 4 && src.T > SR)) throw new Error('T > slot rows');
       const u32 = (v) => new Uint32Array([v]);
       dev.queue.writeBuffer(TlB, s * 4, u32(src.T)); dev.queue.writeBuffer(offB, s * 4, u32(r0));

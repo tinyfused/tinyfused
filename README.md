@@ -1,21 +1,21 @@
 <h1 align="center"><img src="docs/assets/mark.svg" width="36" height="27" alt=""> tinyfused</h1>
 
 <p align="center">
-  <strong>Same model. Same API. Faster inference.</strong><br>
-  One line in Python or JavaScript. NVIDIA CUDA, Apple Metal and WebGPU.
+  <strong>Same model. One line. Faster inference.</strong>
 </p>
 
-<p align="center">
-  <a href="https://colab.research.google.com/github/tinyfused/tinyfused/blob/main/examples/quickstart.ipynb"><strong>▶ Try semantic search in Colab</strong></a>
-</p>
+TinyFused accelerates supported inference calls in your Python or JavaScript app. Your usual library handles the rest.
 
-TinyFused runs supported calls on fused GPU kernels and leaves the rest to your original library. Use it for embeddings, speech recognition, audio generation, vision, translation, forecasting and tabular prediction.
+[Install](docs/getting-started.md) · [Try it in Colab](https://colab.research.google.com/github/tinyfused/tinyfused/blob/main/examples/quickstart.ipynb) · [Supported models](#supported-models)
 
 ## Get started
 
-[Install from source](docs/from-source.md) · [Supported models](#supported-models) · [Usage guide](docs/getting-started.md)
+**[Python · NVIDIA CUDA or Apple Metal](docs/getting-started.md#python)**
 
-**Python · NVIDIA CUDA or Apple Metal**
+```sh
+python -m pip install 'tinyfused[cuda]'   # NVIDIA on x86_64 Linux
+python -m pip install 'tinyfused[metal]'  # Apple Silicon
+```
 
 Add one line before your model imports.
 
@@ -23,39 +23,34 @@ Add one line before your model imports.
 import tinyfused.auto
 ```
 
-**Browser · WebGPU**
+**[Browser · WebGPU](docs/getting-started.md#webgpu-in-a-browser)**
 
-For a Transformers.js pipeline using `device: 'webgpu'`, change the import.
+```sh
+npm install --save-exact @tinyfused/transformers @huggingface/transformers@4.4.0
+```
+
+Already using a Transformers.js pipeline with `device: 'webgpu'`? Change the import.
 
 ```js
 import { pipeline } from '@tinyfused/transformers'
 ```
 
-**Node.js**
-
-Keep the imports in your app and start it with the loader.
-
-```bash
-node --import tinyfused/auto app.mjs
-```
-
-The loader selects installed adapters. Some Node workloads use the original library by default. See [Node and browser setup](packages/tinyfused-js/README.md#setup).
-
 ## Try it
 
-**Which return policy answers “Can I get my money back?”** Run the same MiniLM search with and without TinyFused. Compare the answer and median time on your GPU.
+**“Can I get my money back?”** Run MiniLM with and without TinyFused. See which policy each search finds and compare their median times on the same GPU.
 
-1. [Open in Colab](https://colab.research.google.com/github/tinyfused/tinyfused/blob/main/examples/quickstart.ipynb) and select a GPU runtime. You can also [download the notebook](examples/quickstart.ipynb) and choose **File → Upload notebook**.
-2. Upload [the source ZIP](https://github.com/tinyfused/tinyfused/archive/refs/heads/main.zip) to **Files** in Colab. Select **Runtime → Run all**.
+[Open in Colab](https://colab.research.google.com/github/tinyfused/tinyfused/blob/main/examples/quickstart.ipynb) · [Download the notebook](examples/quickstart.ipynb)
+
+Select a GPU, upload [tinyfused-main.zip](https://github.com/tinyfused/tinyfused/archive/refs/heads/main.zip) to **Files** and choose **Runtime → Run all**. The first build can take several minutes.
 
 <details>
 <summary>Run MiniLM locally in Python</summary>
 
-[Build from source](docs/from-source.md#python) and install `sentence-transformers` in the same environment. For a release available on PyPI, choose one command instead.
+Choose the command for your computer. You can [build from source](docs/from-source.md#python) instead.
 
 ```sh
-python -m pip install 'tinyfused[cuda]' sentence-transformers   # NVIDIA on Linux
-python -m pip install 'tinyfused[metal]' sentence-transformers  # Apple Silicon
+python -m pip install 'tinyfused[cuda]' sentence-transformers==6.3.0 transformers==5.27.0   # NVIDIA on x86_64 Linux
+python -m pip install 'tinyfused[metal]' sentence-transformers==6.3.0 transformers==5.27.0  # Apple Silicon
 ```
 
 Save this as `example.py` and run `python example.py`. The first run downloads MiniLM.
@@ -70,24 +65,37 @@ print(vectors.shape)
 print(getattr(model, "tinyfused", {}).get("calls"))
 ```
 
-Expect `(2, 384)`. On a supported configuration the second line reads `{'accelerated': 1, 'original': 0}`. If you see `None`, the original library handled the call.
+Expect `(2, 384)` and `{'accelerated': 1, 'original': 0}` when TinyFused handles the call. `None` means the model ran without a TinyFused adapter.
 
 </details>
 
+## Did it run?
+
+Normally, each call runs one implementation, either TinyFused or your usual library.
+On some untested Python library versions, the first three eligible calls run both in sequence
+to check the results. You get the original result and the counter shows `compared`.
+
+Check the counters before and after a call. An increase in `accelerated` means TinyFused handled it. An increase in `original` means your usual library did.
+
+- **Python** — read `model.tinyfused["calls"]` on an adapted model. Run `python -m tinyfused doctor` to check your setup.
+- **[Transformers.js](blocks/transformers-js/README.md)** — check `embed.tinyfused?.calls` on your pipeline and `embed.tinyfused?.fallbacks` for skipped calls.
+
+## Speed
+
+Keep the model loaded and time repeated calls after warm-up. Startup costs, input size and precision matter. Most kernels use FP16 internally, so outputs may differ from FP32. Some inputs use the original library, including certain image sizes for ResNet-50 on Apple Silicon.
+
+For a Python comparison, run `TINYFUSED_DISABLE=1 python example.py`. Unset the variable or use `TINYFUSED_DISABLE=0` to enable TinyFused again.
+
 ## Supported models
 
-Choose your platform to check model families, library versions and input limits.
+Find model families for embeddings, speech, audio generation, vision, translation, forecasting and tabular prediction. Each guide lists supported versions and input limits.
 
 - **[NVIDIA CUDA](packages/tinyfused-cuda/README.md)** for Linux and **[Apple Metal](packages/tinyfused-metal/README.md)** for Apple Silicon.
 - **[Transformers.js](blocks/transformers-js/README.md)** and **[ONNX Runtime Web](experimental/onnxruntime-web/README.md)** for WebGPU and WASM.
 - **[Kokoro](blocks/kokoro-js/README.md)**, **[Parakeet](blocks/parakeet-js/README.md)** and **[Piper](blocks/piper-tts-web/README.md)** for speech in JavaScript.
 
-## Speed
+For [Node and bundlers](packages/tinyfused-js/README.md#setup), keep the imports in your code. MiniLM on Node CPU uses the original library unless you [request WASM](docs/getting-started.md#wasm-in-node).
 
-Keep the model loaded for repeated calls. Preparing weights and kernels can make a short script slower. Speed depends on the device, batch size and model. Most kernels use FP16 internally, so outputs may differ from FP32. For example, ResNet-50 on Apple Silicon uses the original library at some input sizes.
-
-In Python, check `model.tinyfused["calls"]` to see which implementation ran. Run `python -m tinyfused doctor` to check your setup. Compare with the original using `TINYFUSED_DISABLE=1 python example.py`. Unset the variable or set `TINYFUSED_DISABLE=0` to enable TinyFused again.
-
-[Precision and fallback](docs/getting-started.md#2-know-when-a-call-is-accelerated) · [Report an issue](https://github.com/tinyfused/tinyfused/issues) · [MIT license](LICENSE)
+[Usage guide](docs/getting-started.md) · [Report an issue](https://github.com/tinyfused/tinyfused/issues) · [MIT license](LICENSE)
 
 Pull requests are welcome. Model weights have their own licenses.

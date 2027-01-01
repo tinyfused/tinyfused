@@ -17,8 +17,10 @@ from copy import deepcopy
 from functools import wraps
 from typing import Any, NamedTuple
 
+from ._dropin_shared import _InstanceRoute, generation_settings_supported, switched_off
 from ._generation_methods import preserve_methods
 from ._release_trial import RELEASES
+from ._torch_state import own_calls
 from ._vision import PackedModel, run_with_state_check
 
 _IN_DELEGATED_GENERATE: ContextVar[bool] = ContextVar(
@@ -90,6 +92,13 @@ _QWEN2_GEN_EXTRA = frozenset(
         "eos_token_id",
         "pad_token_id",
     }
+)
+
+
+# What the engines read from the settings of the model, beside the names that every decoder here knows.
+_GEN_SETTINGS = (
+    *("min_new_tokens", "min_length", "temperature", "top_k", "top_p", "repetition_penalty", "renormalize_logits"),
+    *("typical_p", "epsilon_cutoff", "eta_cutoff", "num_beam_groups"),  # checked above for the value that does nothing
 )
 
 
@@ -555,9 +564,13 @@ def _check_gen_options(
     )
     if unknown:
         return f"unsupported generate kwargs: {', '.join(unknown)}"
+    if off := switched_off(gen_cfg, kwargs):
+        return f"{off}=None"
     for key in _UNSUPPORTED_GEN_KWARGS:
         if _gen_opt(gen_cfg, kwargs, key, None) is not None:
             return f"unsupported generate option {key}"
+    if "min_length" not in extra_allowed and _gen_opt(gen_cfg, kwargs, "min_length", 0):
+        return "min_length"
     checks: tuple[tuple[str, Any, Any, str], ...] = (
         ("num_beams", 1, 1, "beam search unsupported"),
         ("num_beam_groups", 1, 1, "beam groups unsupported"),
@@ -578,7 +591,7 @@ def _check_gen_options(
     for name, default, allowed, msg in checks:
         if _gen_opt(gen_cfg, kwargs, name, default) != allowed:
             return msg
-    return ""
+    return "" if generation_settings_supported(gen_cfg, *_GEN_SETTINGS) else "unsupported generation_config settings"
 
 
 def _resolve_sampling(gen_cfg: Any, kwargs: dict[str, Any]) -> _SamplingParams:
@@ -725,7 +738,7 @@ def _bark_semantic_infer(
             seed=_next_seed(torch) if sp.do_sample else 0,
             eos_id=eos_id,
             pad_id=int(sem_cfg.semantic_pad_token),
-            min_new_tokens=int(extra.get("min_new_tokens") or 0),
+            min_new_tokens=int(_gen_opt(sem_cfg, extra, "min_new_tokens", 0)),
             min_eos_p=float(min_eos_p) if min_eos_p else 0.0,
             rep_penalty=sp.rep_penalty,
             suppress_mode=1,
@@ -744,7 +757,7 @@ def _bark_semantic_infer(
         embeds_ptr=int(embeds.data_ptr()),
         embeds_is_f16=embeds.dtype == torch.float16,
         pad_id=int(sem_cfg.semantic_pad_token),
-        min_new_tokens=int(extra.get("min_new_tokens") or 0),
+        min_new_tokens=int(_gen_opt(sem_cfg, extra, "min_new_tokens", 0)),
         min_eos_p=float(min_eos_p) if min_eos_p else 0.0,
         suppress_mode=1,
         sem_vocab=int(sem_cfg.semantic_vocab_size),
@@ -782,7 +795,7 @@ def _make_bark_semantic_generate(
         reason = _check_gen_options(sem_cfg, extra, frozenset({"min_eos_p"}))
         if reason:
             return _delegate(reason, *args, **kwargs)
-        if not checkpoint.matches(model):
+        if own_calls(model) or not checkpoint.matches(model):
             return _delegate("modified bark semantic model", *args, **kwargs)
         s_prompt = int(sem_cfg.max_input_semantic_length) + 1
         max_new = int(extra.get("max_new_tokens") or getattr(sem_cfg, "max_new_tokens", None) or 768)
@@ -947,7 +960,7 @@ def _make_bark_coarse_generate(
         reason = _check_gen_options(coarse_cfg, extra)
         if reason:
             return _delegate(reason, *args, **kwargs)
-        if not checkpoint.matches(model):
+        if own_calls(model) or not checkpoint.matches(model):
             return _delegate("modified bark coarse model", *args, **kwargs)
         reason = _cannot_generate(
             native,
@@ -1114,27 +1127,28 @@ def _make_bark_fine_forward(
 
 
 def _resolve_qwen2_eos_pad(gen_cfg: Any, model: Any, kwargs: dict[str, Any]) -> tuple[int, int, str]:
-    raw_eos = _gen_opt(gen_cfg, kwargs, "eos_token_id", getattr(model.config, "eos_token_id", None))
+    raw_eos = _gen_opt(gen_cfg, kwargs, "eos_token_id", None)
     if isinstance(raw_eos, (list, tuple)):
         if len(raw_eos) != 1:
             return -1, -1, "multi eos_token_id unsupported"
         raw_eos = raw_eos[0]
     eos_id = int(raw_eos) if raw_eos is not None else -1
-    raw_pad = _gen_opt(gen_cfg, kwargs, "pad_token_id", getattr(model.config, "pad_token_id", None))
+    raw_pad = _gen_opt(gen_cfg, kwargs, "pad_token_id", None)
     pad_id = int(raw_pad) if raw_pad is not None else max(eos_id, 0)
     return eos_id, pad_id, ""
 
 
 def _resolve_qwen2_max_new(gen_cfg: Any, kwargs: dict[str, Any], s_prompt: int) -> int:
-    if kwargs.get("max_new_tokens") is not None:
-        return int(kwargs["max_new_tokens"])
-    if kwargs.get("max_length") is not None:
-        return int(kwargs["max_length"]) - s_prompt
-    if gen_cfg is not None and getattr(gen_cfg, "max_new_tokens", None) is not None:
-        return int(gen_cfg.max_new_tokens)
-    if gen_cfg is not None and getattr(gen_cfg, "max_length", None) is not None:
-        return int(gen_cfg.max_length) - s_prompt
-    return 20
+    """As in the original, a number of new tokens counts before a length, wherever each was set."""
+    new = _gen_opt(gen_cfg, kwargs, "max_new_tokens", None)
+    if new is not None:
+        return int(new)
+    length = _gen_opt(gen_cfg, kwargs, "max_length", None)
+    if length is None:
+        return 20
+    if kwargs.get("max_length") is None and length == 20:
+        return 0  # the default of Transformers 4 or a length with the prompt: the original knows
+    return int(length) - s_prompt
 
 
 class _Qwen2GenReq(NamedTuple):
@@ -1172,11 +1186,13 @@ def _parse_qwen2_gen(
     if _bad_token_ids(torch, model, inputs):
         return "invalid qwen2 generate inputs"
     # As in the original, None stands for the settings of the model.
-    gen_cfg = kwargs.get("generation_config")
-    if gen_cfg is None:
-        gen_cfg = getattr(model, "generation_config", None)
+    gen_cfg = getattr(model, "generation_config", None)
+    if kwargs.get("generation_config", gen_cfg) not in (None, gen_cfg):
+        return "a generation_config argument"  # the original fills it from that of the model
     if gen_cfg is None:
         return "no generation_config"
+    if len(args) > 1:
+        return "generate arguments without a name"
     reason = _check_gen_options(gen_cfg, kwargs, _QWEN2_GEN_EXTRA)
     if reason:
         return reason
@@ -1202,10 +1218,11 @@ def _parse_qwen2_gen(
         return reason
     # Without padding the CUDA engine needs no mask.
     mask_i32 = mask_i32 if pos_bias_i32 is not None or target != "cuda" else None
-    min_new = max(
-        int(kwargs.get("min_new_tokens") or 0),
-        int(kwargs["min_length"]) - s_prompt if kwargs.get("min_length") is not None else 0,
-    )
+    # As in the original, a number of new tokens wins over a length with the prompt.
+    min_new = _gen_opt(gen_cfg, kwargs, "min_new_tokens", None)
+    if min_new is None:
+        min_new = int(_gen_opt(gen_cfg, kwargs, "min_length", 0)) - s_prompt
+    min_new = max(0, int(min_new))
     return _Qwen2GenReq(
         inputs, mask_i32, pos_i32, pos_bias_i32, max_new, min_new, eos_id, pad_id, sp
     )
@@ -1235,7 +1252,7 @@ def _make_qwen2_generate(
         )
         if isinstance(req, str):
             return _delegate(req, *args, **kwargs)
-        if not checkpoint.matches(model):
+        if own_calls(model) or not checkpoint.matches(model):
             return _delegate("modified qwen2 tts model", *args, **kwargs)
 
         def infer() -> Any:
@@ -1312,7 +1329,7 @@ class _BarkBundle:
 
 def _patch_sub(patched: list[tuple[Any, str, Any]], obj: Any, name: str, fn: Any) -> None:
     prev = obj.__dict__.get(name)
-    setattr(obj, name, fn)
+    setattr(obj, name, _InstanceRoute(obj, name, fn))  # a deep copy of the model gets its own method
     patched.append((obj, name, prev))
 
 
@@ -1341,11 +1358,15 @@ def setup(
         sem_eng, crs_eng, fin_eng = load(ref, model, options)
         record.update(precision="fp16", arch="bark")
         patched: list[tuple[Any, str, Any]] = []
-        _patch_sub(patched, model.semantic, "forward", _make_causal_forward(hooks, model.semantic, sem_eng, sem_ck, record, is_qwen2=False))
-        _patch_sub(patched, model.semantic, "generate", _make_bark_semantic_generate(hooks, model.semantic, sem_eng, sem_ck, record))
-        _patch_sub(patched, model.coarse_acoustics, "forward", _make_causal_forward(hooks, model.coarse_acoustics, crs_eng, crs_ck, record, is_qwen2=False))
-        _patch_sub(patched, model.coarse_acoustics, "generate", _make_bark_coarse_generate(hooks, model.coarse_acoustics, crs_eng, crs_ck, record))
-        _patch_sub(patched, model.fine_acoustics, "forward", _make_bark_fine_forward(hooks, model.fine_acoustics, fin_eng, fin_ck, record))
+
+        def patch(part: Any, name: str, method: Any) -> None:
+            _patch_sub(patched, part, name, hooks._part(getattr(part, name), method, "llm_tts", "transformers", record))
+
+        patch(model.semantic, "forward", _make_causal_forward(hooks, model.semantic, sem_eng, sem_ck, record, is_qwen2=False))
+        patch(model.semantic, "generate", _make_bark_semantic_generate(hooks, model.semantic, sem_eng, sem_ck, record))
+        patch(model.coarse_acoustics, "forward", _make_causal_forward(hooks, model.coarse_acoustics, crs_eng, crs_ck, record, is_qwen2=False))
+        patch(model.coarse_acoustics, "generate", _make_bark_coarse_generate(hooks, model.coarse_acoustics, crs_eng, crs_ck, record))
+        patch(model.fine_acoustics, "forward", _make_bark_fine_forward(hooks, model.fine_acoustics, fin_eng, fin_ck, record))
         return _BarkBundle((sem_eng, crs_eng, fin_eng), patched), {}
 
     checkpoint = _ModelCheckpoint(torch, model)

@@ -517,6 +517,7 @@ def encode_image_core(
         return None, 0.0
     feats = np.empty((577, 768), dtype=np.float32) if return_features else None
     ms = ctypes.c_double(0.0)
+    engine._cached_img_key = engine._cached_img_size = None  # a call that fails leaves no image behind
     rc = engine._lib.tf_fl_encode_image(
         engine._h,
         rgb.ctypes.data,

@@ -1,10 +1,10 @@
-// tinyfused — short-input GEMV for the embedders' four GEMMs (E712 / E713), MIT licence.
+// tinyfused — short-input GEMV for the embedders' four GEMMs, MIT licence.
 // Y = epi(X · W) for at most R = 8 rows (rows = min(dims.w, 8)): X f32 [rows][K], W f16 [K][N] (K-major). Thread =
 // 4 output columns (one vec4<f16> weight load per k, coalesced across the workgroup) × one 64-k half of a 128-k chunk;
 // the two halves are summed in workgroup memory; partials go to Pt in gemmReduce's layout (row stride dims.x · N per
 // chunk), and the shipped gemmReduce (dispatch z = K / 128) applies bias / activation / residual. f32 FMAs.
 // Used only when the packed call has ≤ 8 rows (submit() sets dims.w to the real packed rows then: skipping the tail
-// rows is exact, E712a). Dispatch (ceil(N / 256), 1, K / 128). Requires K % 128 == 0, N % 4 == 0.
+// rows is exact). Dispatch (ceil(N / 256), 1, K / 128). Requires K % 128 == 0, N % 4 == 0.
 // SPDX-License-Identifier: MIT
 export const GEMV_R = 8, GEMV_KC = 128;
 export function gemvB1({ K, N, wf32 = false }) {   // wf32: W f32 (dtype 'fp32')

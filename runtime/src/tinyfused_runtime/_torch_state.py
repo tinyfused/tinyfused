@@ -103,6 +103,18 @@ def plain_layer(layer: Any, allowed_hook: Callable[[Any], bool] | None = None) -
     )
 
 
+def own_calls(model: Any) -> bool:
+    """Tell whether a call of the model itself runs more than the library, which its ``generate`` would do for each token."""
+    forward = vars(model).get("forward")
+    while "_dynamo" in getattr(getattr(forward, "__code__", None), "co_filename", ""):
+        forward = getattr(forward, "__wrapped__", None)  # torch.compile computes the same
+    return bool(
+        model._forward_hooks
+        or model._forward_pre_hooks
+        or (forward is not None and getattr(forward, "_tinyfused_route", None) != id(forward))
+    )
+
+
 def _placed_by_kernels(layer: Any) -> bool:
     """Tell whether a listed replacement stands here, put there by its package.
 

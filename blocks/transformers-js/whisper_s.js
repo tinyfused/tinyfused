@@ -1,6 +1,6 @@
 // whisper_s.js — DEV copy of whisper_t.js (frozen in the whisper-base rc) whose only change is importing PINS /
-// loadF16T from f16w_s.js (adds the whisper-small pin). E554, run 80. Everything below line 14 = whisper_t.js.
-// tinyfused Whisper family on WebGPU — TEMPLATED dev entry (E478): any onnx-community Whisper export with 80 mel bins
+// loadF16T from f16w_s.js (adds the whisper-small pin).. Everything below line 14 = whisper_t.js.
+// tinyfused Whisper family on WebGPU — TEMPLATED dev entry: any onnx-community Whisper export with 80 mel bins
 // and D ≤ 1024 (tiny / base / small / medium and their .en variants).
 // SPDX-License-Identifier: MIT
 //   const asr = await createWhisperT({ model: 'onnx-community/whisper-small', window, melFilters, weights: 'f16' });
@@ -23,7 +23,7 @@ export async function createWhisperT(opts = {}) {
   if (!opts.device) {
     // the device we create is ours: destroyed if the download or build fails, else returned as .device
     const adapter = await F16W.requireWebGPU();
-    return ownDevice(adapter, { requiredFeatures: ['shader-f16', ...(adapter.features.has('subgroups') ? ['subgroups'] : [])] /* E561: subgroups when present */, requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize } }, (device) => createWhisperT({ ...opts, device }));
+    return ownDevice(adapter, { requiredFeatures: ['shader-f16', ...(adapter.features.has('subgroups') ? ['subgroups'] : [])] /* subgroups when present */, requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize } }, (device) => createWhisperT({ ...opts, device }));
   }
   const device = opts.device;
   const model = opts.model; if (!model) throw new Error('createWhisperT: opts.model is required');
@@ -56,12 +56,12 @@ export async function createWhisperT(opts = {}) {
   const firstFree = multi ? 4 : 2;
   const mel = createMel(device, { window: opts.window, melFilters: opts.melFilters });
   const E = createEncoderT(device, encW, { arm: opts.encArm || 'H16' });
-  // E566: with w8 + noF16, the six f16 decoder GEMV weights are never uploaded (16-byte placeholders; the int8 step
+  // with w8 + noF16, the six f16 decoder GEMV weights are never uploaded (16-byte placeholders; the int8 step
   // loop never binds them and the warm-up below already runs on int8). The f16 path (w8.off) is unavailable then.
   const Z = new Float32Array(4);
   const decUp = opts.w8 && opts.noF16 ? { ...decW, layers: decW.layers.map((L) => ({ ...L, qkv: Z, o: Z, cq: Z, co: Z, f1: Z, f2: Z })) } : decW;
-  const dec = createDecoderT(device, decUp, { NC: 16, gen, fuseLN: true, fusePick: true, screen8: opts.screen8 !== false /* E484 KEPT (bitwise picks) */, fuseCC: !!opts.fuseCC, V, firstFree });
-  let w8 = null;   // E556 (dev): int8 weight-only decoder GEMVs; default off = E554 behaviour
+  const dec = createDecoderT(device, decUp, { NC: 16, gen, fuseLN: true, fusePick: true, screen8: opts.screen8 !== false /* KEPT (bitwise picks) */, fuseCC: !!opts.fuseCC, V, firstFree });
+  let w8 = null;   // int8 weight-only decoder GEMVs; default off = behaviour
   if (opts.w8) { const { applyW8 } = await import('./dec_w8_s.js'); w8 = applyW8(device, dec, decW, { noF16: !!opts.noF16 }); w8.on(); weightsInfo.w8 = { bytes: w8.bytes, maxErr: w8.maxErr, quantMs: Math.round(w8.quantMs), noF16: !!opts.noF16 }; }
   const detok = makeDetokenizer(tokJson);
   const rb = (bytes) => device.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });

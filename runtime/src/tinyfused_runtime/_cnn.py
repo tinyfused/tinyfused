@@ -21,7 +21,7 @@ from inspect import Parameter, signature
 from pathlib import Path
 from typing import Any
 
-from ._torch_state import fp16_only, refused_context, supports_device
+from ._torch_state import fp16_only, plain_layer, refused_context, supports_device
 from ._vision import Ahead, PackedModel, run_packed
 from ._vision_dropin_common import vision_config_mismatch
 
@@ -1299,6 +1299,8 @@ class _LazyTimmNative:
         isolated: _IsolatedCacheDir | None = None
         native: Any = None
         try:
+            if not all(name == "" or plain_layer(layer) for name, layer in model.named_modules()):
+                raise ValueError("a layer runs more than the library")  # the state noted here would hide it
             packed = PackedModel(torch, model)
             source = (
                 model if self._first is None else _unrounded(torch, model, self._first)

@@ -1,9 +1,9 @@
-// fwd5_leader.js (E250, 0a): fwd2_leader.js with the layer count and memory size taken from the worker name
+// fwd5_leader.js (0a): fwd2_leader.js with the layer count and memory size taken from the worker name
 // SPDX-License-Identifier: MIT
 // ('leader-L12' / 'noshare-L12'; default 6 layers = fwd2 exactly). Pages: 760 for 6 layers (as fwd2), 1450 for 12.
 // Everything else (job list, packing, gather, f64 reference, commands) is fwd2_leader.js unchanged; the synthetic
 // generator is dropped (6-layer only; use fwd2_leader.js for R1 / R2).
-// E253: a third name part 'S512' selects the big scratch layout (fwd4 forwardWat(..., big = true)) and S ≤ 512;
+// a third name part 'S512' selects the big scratch layout (fwd4 forwardWat(..., big = true)) and S ≤ 512;
 // the page must build the binary with the same pages / big flag (exported as pagesFor below via the name convention).
 const NP = (self.name || 'leader').split('-'), SHARED = NP[0] !== 'noshare', LAYERS = Number((NP[1] || 'L6').slice(1)), BIG = NP[2] === 'S512';
 const PAGES = BIG ? (LAYERS > 6 ? 1600 : 900) : (LAYERS > 6 ? 1450 : 760), SMAX = BIG ? 515 : 260, SLIM = BIG ? 512 : 256, H = 384, FF = 1536;
@@ -64,7 +64,7 @@ async function startPool(Pn, spin, spinMs) {
   if (!SHARED && Pn !== 1) throw new Error('non-shared memory: P must be 1');
   const inst = new WebAssembly.Instance(mod, { env: { mem } }); run = inst.exports.run;
   Atomics.store(c, 0, 0); Atomics.store(c, 1, 0); Atomics.store(c, 4, 0); Atomics.store(c, 5, Pn - 1);
-  // E921: helpers from inlined source (a bundler copies this leader as an asset but never its string-URL helpers, and a
+  // helpers from inlined source (a bundler copies this leader as an asset but never its string-URL helpers, and a
   // missing helper used to hang here forever); start-up now rejects on a helper error or after 10 s.
   const hurl = URL.createObjectURL(new Blob([spinMs ? HELPER2_SRC : HELPER_SRC], { type: 'text/javascript' }));
   const hs = []; for (let i = 1; i < Pn; i++) hs.push(new Worker(hurl));
@@ -111,16 +111,16 @@ onmessage = async (e) => {
     if (d.cmd === 'init') { mod = await WebAssembly.compile(d.bin); T = d.tensors;
       word16 = T.word instanceof Uint16Array ? new Float16Array(T.word.buffer, T.word.byteOffset, T.word.length) : null;
       const t0 = now(); load(); writeJobs();
-      // E546: the layer weights now live in wasm memory; drop the transferred f32 copies (only the dev 'check' read them)
+      // the layer weights now live in wasm memory; drop the transferred f32 copies (only the dev 'check' read them)
       T = { word: T.word, pos: T.pos, typ: T.typ, lnG: T.lnG, lnB: T.lnB, layers: null }; for (let s = 0; s < 8; s++) I[(SCR + (s + 1) * SLOT) / 4 - 1] = CANARY; postMessage({ inited: { layers: LAYERS, pages: PAGES, big: BIG, slim: SLIM, jobs: jobs.length, w_mb: r4(wElems * 4 / 1e6), mem_end: off, pack_ms: r4(now() - t0) } }); return; }
     if (d.cmd === 'pool') { await startPool(d.P, d.spin, d.spinMs); postMessage({ pool: d.P, shared: SHARED }); return; }
     if (d.cmd === 'canary') { const ok = []; for (let s = 0; s < 8; s++) ok.push(I[(SCR + (s + 1) * SLOT) / 4 - 1] === CANARY); postMessage({ canary: ok }); return; }
     if (d.cmd === 'stop') { await stopPool(); postMessage({ stopped: 1 }); return; }
-    if (d.cmd === 'check') { if (!T.layers) throw new Error('check: layer tensors released after init (E546)'); const S = forward(d.ids); const h = hidden(S); const t0 = now(); const ref = reference(d.ids); postMessage({ check: { ...compare(h, ref, S), ref_ms: r4(now() - t0) } }); return; }
+    if (d.cmd === 'check') { if (!T.layers) throw new Error('check: layer tensors released after init'); const S = forward(d.ids); const h = hidden(S); const t0 = now(); const ref = reference(d.ids); postMessage({ check: { ...compare(h, ref, S), ref_ms: r4(now() - t0) } }); return; }
     throw new Error('unknown cmd ' + d.cmd);
   } catch (err) { postMessage({ error: String(err && err.stack || err) }); }
 };
-// E921: verbatim bodies of fwd_helper.js (E238d) and fwd2_helper.js (E240); keep in sync with those files.
+// verbatim bodies of fwd_helper.js and fwd2_helper.js; keep in sync with those files.
 const HELPER_SRC = `onmessage = (e) => {
   const { mod, mem, spin, scr } = e.data;
   const run = new WebAssembly.Instance(mod, { env: { mem } }).exports.run;

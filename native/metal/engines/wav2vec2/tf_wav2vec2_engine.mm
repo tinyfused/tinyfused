@@ -104,7 +104,7 @@ struct W2VMetalEngine {
     }
     static size_t room(size_t rows) { return rows + rows / 25 + 1; }
 
-    void init_conv_weights() {
+    bool init_conv_weights() {
         if (@available(macOS 15.0, *)) nd_products = true;
         pad_rows = nd_products && ![mb.ctx.device supportsFamily:MTLGPUFamilyApple9];
         fused_conv0 = feat_extract_norm == 0 && conv_kernel[0] == 10 && conv_stride[0] == 5 && p_conv0_gn_part && p_conv0_gn_gelu[0] && p_conv0_gn_gelu[1];
@@ -115,6 +115,7 @@ struct W2VMetalEngine {
             bytes += (NSUInteger)(split_form(i) ? 5 : conv_kernel[i]) * conv_dim[i - 1] * conv_dim[i] * (half_weights(i) ? 2 : 4);
         }
         b_conv_w = mb.alloc(bytes);
+        if (!mb.has_room(g_last_error)) return false;
         const char* file = (const char*)[mb.weights.buf contents];
         char* to = (char*)[b_conv_w contents];
         for (int c = 0; c < conv_dim[0]; ++c)
@@ -125,6 +126,7 @@ struct W2VMetalEngine {
             if (half_weights(i)) conv_planes(i, w, (__fp16*)(to + conv_w[i]));
             else conv_planes(i, w, (float*)(to + conv_w[i]));
         }
+        return true;
     }
 
     template <class V> void conv_planes(int i, const __fp16* w, V* out) const {
@@ -223,11 +225,12 @@ struct W2VMetalEngine {
     struct EncoderW { NSUInteger qkv, out, fc1, fc2; };
     std::vector<EncoderW> enc_w;
 
-    void turn_encoder_weights() {
-        if (b_enc_w) return;
+    bool turn_encoder_weights() {
+        if (b_enc_w) return true;
         const size_t D = hidden_dim, F = mlp_dim, one = (4 * D * D + 2 * D * F) * 2;
         const char* file = (const char*)[mb.weights.buf contents];
         b_enc_w = mb.alloc(num_layers * one);
+        if (!mb.has_room(g_last_error)) return false;
         const auto turned = [&](NSUInteger from, NSUInteger to, size_t N, size_t K) {
             const __fp16* w = (const __fp16*)(file + from);
             __fp16* o = (__fp16*)((char*)[b_enc_w contents] + to);
@@ -245,6 +248,7 @@ struct W2VMetalEngine {
             turned(lo.fc1_w, enc_w[l].fc1, F, D);
             turned(lo.fc2_w, enc_w[l].fc2, D, F);
         }
+        return true;
     }
 
     // Adds a bias to the first columns of an FP16 matrix [rows, stride]
@@ -263,13 +267,16 @@ struct W2VMetalEngine {
         const int G = pos_conv_groups, C_g = hidden_dim / G;
         if (pos_conv_kernel > kPosBlock || G > 256 || C_g > 64 || C_g % 8 || hidden_dim % 16 || hidden_dim % G) return false;
         if (!p_pos_spectrum || !p_pos_fft || !p_pos_product2 || !p_pos_product8 || !p_pos_ifft) return false;
+        std::string err;
         b_pos_roots = mb.alloc(256 * 8);
+        id<MTLBuffer> spectrum = mb.alloc((size_t)kPosBins * G * 2 * C_g * C_g * 2);
+        for (auto& b : b_pos_spectra) b = mb.alloc((size_t)kPosBins * hidden_dim * kPosRows * 8);
+        if (!mb.has_room(err)) return false;
         for (int n = 0; n < 256; ++n) {
             const double a = -2.0 * M_PI * n / 256.0;
             ((float*)[b_pos_roots contents])[2 * n] = (float)std::cos(a);
             ((float*)[b_pos_roots contents])[2 * n + 1] = (float)std::sin(a);
         }
-        id<MTLBuffer> spectrum = mb.alloc((size_t)kPosBins * G * 2 * C_g * C_g * 2);
         std::vector<uint64_t> w_off(pos_conv_w.begin(), pos_conv_w.end());
         PosFftParams p { 1, 1, hidden_dim, C_g, pos_conv_kernel, G, 1, 1, 0 };
         mb.begin_pass();
@@ -279,9 +286,7 @@ struct W2VMetalEngine {
         [e setBytes:&p length:sizeof(p) atIndex:2]; [e setBuffer:b_pos_roots offset:0 atIndex:3];
         [e setBytes:w_off.data() length:w_off.size() * 8 atIndex:4];
         [e dispatchThreads:MTLSizeMake((NSUInteger)(C_g * C_g), (NSUInteger)G, kPosBins) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
-        std::string err;
         if (!mb.finish_pass(err)) return false;
-        for (auto& b : b_pos_spectra) b = mb.alloc((size_t)kPosBins * hidden_dim * kPosRows * 8);
         b_pos_weights = spectrum;
         return true;
     }
@@ -310,7 +315,19 @@ struct W2VMetalEngine {
         }
     }
 
-    void ensure_bufs(int B, int L_in, int T) {
+    // After a call that failed, the next one makes its buffers again.
+    int failed() {
+        cap_in = cap_f32 = cap_a = cap_b = cap_g = cap_feat = cap_out = cap_rel = cap_gn_part = cap_gn_stat = 0;
+        cap_B = cap_T = 0;
+        cached_rel_T = -1;
+        nd_arrays.clear(); // it holds the buffers
+        mb.drop({ &b_in, &b_conv_f32, &b_conv_a, &b_conv_b, &b_conv_g, &b_feat, &b_res, &b_xnorm, &b_pos_in, &b_pos_out, &b_pos_col,
+                  &b_pos_g, &b_qkv, &b_attn, &b_mlp, &b_gate, &b_head_pad, &b_out, &b_rel, &b_gn_part, &b_gn_stat });
+        return -1;
+    }
+
+    // false: no memory, see g_last_error.
+    bool ensure_bufs(int B, int L_in, int T) {
         id<MTLBuffer> before[] = {b_conv_a, b_conv_b, b_conv_g, b_res};
         mb.ensure_buf(b_in, cap_in, (size_t)B * L_in * 4);
         // Room for one wave of the first convolutions and for a group of waves of the others. The products of matrices with gaps
@@ -353,6 +370,7 @@ struct W2VMetalEngine {
         int out_dim = has_lm_head ? vocab_size : hidden_dim;
         mb.ensure_buf(b_out, cap_out, (size_t)B * T * out_dim * 4);
         if (has_rel_pos) mb.ensure_buf(b_rel, cap_rel, (size_t)num_heads * (2 * T - 1) * 4);
+        return mb.has_room(g_last_error);
     }
 
     // Triples of output rows of convolution i with input of `rows` rows for each of n waves, if it takes the split form
@@ -537,7 +555,7 @@ struct W2VMetalEngine {
             if (B <= 0 || L_in <= 0 || T <= 0) { g_last_error = "Invalid audio length"; return -1; }
             if (out_T) *out_T = T;
             b_features = nil; n_features = 0;
-            ensure_bufs(B, L_in, T);
+            if (!ensure_bufs(B, L_in, T)) return failed();
             id<MTLBuffer> W = mb.weights.buf;
             load_waves(io.wav, io.f16, io.full, B, L_in);
             const bool logits = has_lm_head && !want_hidden;
@@ -548,7 +566,7 @@ struct W2VMetalEngine {
 
             const int D = hidden_dim, M = B * T, R = padded(M); // R: rows of the products of MPS
             const bool by_mps = nd_products && !in_registers(M);
-            if (by_mps) turn_encoder_weights();
+            if (by_mps && !turn_encoder_weights()) return failed();
             int ln_tpg = (D >= 768) ? 256 : 128;
 
             mb.begin_pass();
@@ -697,9 +715,9 @@ struct W2VMetalEngine {
             mb.end_cenc();
             [mb.cb commit];
             tfmetal::wait_until_done(mb.cb);
-            const bool failed = tfmetal::cb_chain_failed(mb.cb, earlier, g_last_error);
+            const bool bad = tfmetal::cb_chain_failed(mb.cb, earlier, g_last_error);
             mb.cb = nil;
-            if (failed) return -1;
+            if (bad) return failed();
             if (overrun) { overrun = false; g_last_error = "A product is larger than its buffers"; return -1; }
             n_features = (size_t)M * C_cur;
             b_features = to_feat ? nil : b_feat;
@@ -827,10 +845,10 @@ void* tf_wav2vec2_create(const char* shader_path, const char* tfw_path) {
         eng->p_res_post_ln  = m.pso("w2v_res_bias_post_ln");
         eng->p_res_pre_ln   = m.pso("w2v_res_bias_pre_ln");
         eng->p_slice_bias   = m.pso("w2v_slice_bias_f32");
-        eng->init_conv_weights();
+        if (!eng->init_conv_weights()) { delete eng; return nullptr; }
         eng->init_pos_fft();
         eng->m4.init(m.ctx);
-        if (eng->nd_products && !eng->in_registers(1500)) eng->turn_encoder_weights(); // 30 s of sound will need them
+        if (eng->nd_products && !eng->in_registers(1500) && !eng->turn_encoder_weights()) { delete eng; return nullptr; } // 30 s of sound will need them
         eng->m4.save_archive();
         return (void*)eng;
     }

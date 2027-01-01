@@ -7,10 +7,10 @@
 //   const vecs = await m.embed(['first sentence', 'second sentence']);  // Float32Array(D) each, L2-normalised
 //
 // v0.4 (candidate, 0a): same kernels and API as v0.3; the loader changes.
-//  - weights: WEIGHTS_ALLOWED lists the paths that pass the two-split STS-B gate per model (experiments E234 / E247 /
-//    E257 / E258b / E259 / E265 / E267); WEIGHTS_DEFAULT picks one per model (MiniLM and bge-small keep fp16 by
+// weights: WEIGHTS_ALLOWED lists the paths that pass the two-split STS-B gate per model (experiments /
+//); WEIGHTS_DEFAULT picks one per model (MiniLM and bge-small keep fp16 by
 //    default; their smaller u8 / t8 variants are opt-in because they change single vectors more (MiniLM u8: min cos
-//    0.928 vs fp16, E234); e5 and bge-base default to their smaller path). 'fp16' (Xenova model_fp16.onnx) | 'u8' (model_uint8.onnx,
+//    0.928 vs fp16); e5 and bge-base default to their smaller path). 'fp16' (Xenova model_fp16.onnx) | 'u8' (model_uint8.onnx,
 //    per-tensor uint8 → f16 through a LUT) | 't8' (fp16 file minus its word table + the uint8 table of
 //    model_quantized.onnx, by HTTP Range at baked offsets) | 'q4gpu' (model_q4f16.onnx, 4-bit blocks dequantised on the
 //    GPU at load). Weights are always dequantised to f16 before the kernels; the kernels are v0.3's.
@@ -27,10 +27,10 @@ import { inits, encodeModel, weightNames, dequantU8, T8_LAYOUT } from './weights
 
 export const VERSION = '0.6.0-dev';
 export { CONFIGS };
-// 0.4.0-rc.3 (run 158, E856): the package's own dependency alias, not a second transformers.js from jsDelivr.
+// the package's own dependency alias, not a second transformers.js from jsDelivr.
 export const TRANSFORMERS_JS = '@huggingface/transformers';
 export const MMA_FEATURE = 'chromium-experimental-subgroup-matrix';
-// v0.5-dev (E274): MiniLM 't8' gated (min cos vs fp16 0.99947); defaults where t8 keeps min cos ≥ 0.999 → t8
+// v0.5-dev: MiniLM 't8' gated (min cos vs fp16 0.99947); defaults where t8 keeps min cos ≥ 0.999 → t8
 // (MiniLM, bge-small, e5). u8 stays opt-in (min cos 0.928).
 // v0.6-dev: paraphrase-multilingual-MiniLM-L12-v2 fp16 only; its gate is the PyTorch bar (sentence-transformers
 // reference on the Linux test machine). t8 only after its byte layout is measured and gated.
@@ -39,7 +39,7 @@ export const WEIGHTS_DEFAULT = { 'all-MiniLM-L6-v2': 't8', 'bge-small-en-v1.5': 
 export const WEIGHTS_ALLOWED = { 'all-MiniLM-L6-v2': ['t8', 'fp16', 'u8', 'fp32'], 'bge-small-en-v1.5': ['t8', 'fp16', 'fp32'], 'multilingual-e5-small': ['t8', 'fp16', 'fp32'], 'bge-base-en-v1.5': ['q4gpu', 'fp16', 'fp32'], 'paraphrase-multilingual-MiniLM-L12-v2': ['fp16', 'fp32'], 'gte-small': ['fp16', 'fp32'] };
 const td = new TextDecoder();
 
-export async function loadEmbedder({ model: modelId = 'all-MiniLM-L6-v2', weights, forceFallback = false, f16Math = true, maxLength, batchSize = 128, maxRows = 8192, maxSplit = 4, pipeline = true, cache = true, onProgress = null, mark = () => {}, t8gpu = true, initRows = 512, oneCopy = true, noSG = false, source } = {}) { // t8gpu default since E277 (bit-identical, E276)
+export async function loadEmbedder({ model: modelId = 'all-MiniLM-L6-v2', weights, forceFallback = false, f16Math = true, maxLength, batchSize = 128, maxRows = 8192, maxSplit = 4, pipeline = true, cache = true, onProgress = null, mark = () => {}, t8gpu = true, initRows = 512, oneCopy = true, noSG = false, source } = {}) { // t8gpu default (bit-identical)
   const cfg = CONFIGS[modelId], model = MODELS[modelId];
   if (!cfg || !model) throw new Error('unknown model ' + modelId + '; supported: ' + Object.keys(CONFIGS).join(', '));
   weights ??= WEIGHTS_DEFAULT[modelId];
@@ -50,7 +50,7 @@ export async function loadEmbedder({ model: modelId = 'all-MiniLM-L6-v2', weight
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new Error('no WebGPU adapter');
   if (!adapter.features.has('shader-f16')) throw new Error('adapter lacks shader-f16');
-  // E1041 (run 281): without `subgroups` (Safari 26.1) the subgroups-free kernel profile runs (v3 attention models only)
+  // without `subgroups` (Safari 26.1) the subgroups-free kernel profile runs (v3 attention models only)
   noSG = noSG || !adapter.features.has('subgroups');
   const mma = !noSG && !forceFallback && adapter.features.has(MMA_FEATURE), L = adapter.limits;
   return ownDevice(adapter, { requiredFeatures: ['shader-f16', ...(noSG ? [] : ['subgroups']), ...(mma ? [MMA_FEATURE] : [])],
@@ -73,7 +73,7 @@ export async function loadEmbedder({ model: modelId = 'all-MiniLM-L6-v2', weight
       const u = await stream(r, f); if (u.length !== b - a) throw new Error('range length ' + f); return u; });
 
     const tokP = source?.tokenizer ?? (async () => {
-      const [T, tj, tc] = await Promise.all([import('@huggingface/transformers') /* literal: E886 (bundlers) */,getFile('tokenizer.json').then((u) => JSON.parse(td.decode(u))), getFile('tokenizer_config.json').then((u) => JSON.parse(td.decode(u)))]);
+      const [T, tj, tc] = await Promise.all([import('@huggingface/transformers') /* literal import for bundlers */,getFile('tokenizer.json').then((u) => JSON.parse(td.decode(u))), getFile('tokenizer_config.json').then((u) => JSON.parse(td.decode(u)))]);
       const C = (tc.tokenizer_class && T[tc.tokenizer_class]) || T.PreTrainedTokenizer; info.tokClass = (tc.tokenizer_class && T[tc.tokenizer_class]) ? tc.tokenizer_class : 'PreTrainedTokenizer';
       const t = new C(tj, tc); mark('tokenizer_ready'); return t;
     })();
@@ -85,7 +85,7 @@ export async function loadEmbedder({ model: modelId = 'all-MiniLM-L6-v2', weight
       else if (weights === 'u8') bytes = encodeModel(dequantU8(inits(await getFile('onnx/model_uint8.onnx')), model));
       else { // 't8'
         const P = T8_LAYOUT[modelId]; if (!P || P.rev !== rev || P.scale == null) throw new Error('t8: no pinned layout for ' + modelId);
-        const tEnd = P.fpTab + P.fpTabLen, pipe8 = t8gpu ? deq8Pipeline(device) : null; // E277: compile ‖ download
+        const tEnd = P.fpTab + P.fpTabLen, pipe8 = t8gpu ? deq8Pipeline(device) : null; // compile ‖ download
         const [pa, pb, pc] = await Promise.all([getRange('onnx/model_fp16.onnx', 0, P.fpTab, P.fpSize), getRange('onnx/model_fp16.onnx', tEnd, P.fpSize, P.fpSize), getRange('onnx/model_quantized.onnx', P.q8Tab, P.q8Tab + P.fpTabLen / 2, P.q8Size)]);
         mark('bytes_ready');
         const full = new Uint8Array(P.fpSize); full.set(pa, 0); full.set(pb, tEnd);
@@ -93,9 +93,9 @@ export async function loadEmbedder({ model: modelId = 'all-MiniLM-L6-v2', weight
         const TAB = 'embeddings.word_embeddings.weight';
         if (F16[TAB].rawOff !== P.fpTab || F16[TAB].rawLen !== P.fpTabLen) throw new Error('t8: table offset moved');
         const raw16 = (t) => new Uint16Array(t.raw.buffer.slice(t.raw.byteOffset, t.raw.byteOffset + t.raw.length));
-        if (t8gpu) { // E276: table stays uint8 until the GPU; same LUT
+        if (t8gpu) { // table stays uint8 until the GPU; same LUT
           u8tab = { q: pc, lut, pipe: pipe8 };
-          if (oneCopy) parsed = F16; // E534: create() reads the views directly (no encodeModel, no second parse)
+          if (oneCopy) parsed = F16; // create reads the views directly (no encodeModel, no second parse)
           else bytes = encodeModel(weightNames(model).filter((n) => n !== TAB).map((name) => ({ name, dims: F16[name].dims, u16: raw16(F16[name]) })));
         } else {
           const tab = new Uint16Array(pc.length); for (let i = 0; i < pc.length; i++) tab[i] = lut[pc[i]];
@@ -139,7 +139,7 @@ export async function loadEmbedder({ model: modelId = 'all-MiniLM-L6-v2', weight
       embed: (texts, { pipeline: p = pipeline, batchSize: b = batchSize } = {}) => run(tokGroups(texts, bsz(b)), p),
       embedTokens: (seqIds, { pipeline: p = pipeline, batchSize: b = batchSize } = {}) => run(idGroups(seqIds, bsz(b)), p),
       tokenize, plan,
-      activation: () => ({ rows: net.cap, maxRows: net.maxRows, grows: net.grows || 0 }), // E531: grow-on-demand buffers
+      activation: () => ({ rows: net.cap, maxRows: net.maxRows, grows: net.grows || 0 }), // grow-on-demand buffers
     };
   });
 }

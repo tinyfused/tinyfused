@@ -1,5 +1,5 @@
 // ref.js — plain-JS f32 reference forward of Moonshine base (UsefulSensors/moonshine-base via onnx-community ONNX
-// @ b1e9b6aa, MIT), built from the fp32 initializers. The spec every WGSL kernel is checked against (E358b).
+// @ b1e9b6aa, MIT), built from the fp32 initializers. The spec every WGSL kernel is checked against.
 // Weights are located by GRAPH STRUCTURE (MatMul node name → its initializer; the Add after it → bias), not by
 // the anonymous onnx::MatMul_ numbering. f64 accumulation; tensors stored as Float32Array.
 // SPDX-License-Identifier: MIT

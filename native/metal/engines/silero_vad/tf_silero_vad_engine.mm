@@ -134,7 +134,7 @@ private:
 
     id<MTLBuffer> buffer(size_t bytes, MTLResourceOptions mode) {
         if (bytes > ctx.device.maxBufferLength)
-            throw std::runtime_error("Silero VAD buffer exceeds the Metal device limit");
+            throw std::runtime_error("No memory for a Silero VAD buffer above the limit of the device");
         id<MTLBuffer> result = [ctx.device newBufferWithLength:bytes options:mode];
         if (!result) throw std::runtime_error("Could not allocate a Silero VAD Metal buffer");
         return result;

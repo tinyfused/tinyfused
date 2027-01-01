@@ -1,6 +1,6 @@
 // tinyfused — mxbai-rerank-xsmall-v1 cross-encoder reranker on WebGPU, rc v0.1.
 // Weights: the stock onnx/model.onnx of mixedbread-ai/mxbai-rerank-xsmall-v1 (Apache-2.0), read in the page; nothing
-// redistributed. Kernels: mxbai_kernels.js. Config frozen from dev experiments E448–E454 (f16 GEMM math with f32
+// redistributed. Kernels: mxbai_kernels.js. Config frozen from dev experiments –(f16 GEMM math with f32
 // accumulation, f16-staged relative-position band, packed rows without padding, last layer on CLS rows only).
 // SPDX-License-Identifier: MIT
 import { bindGroup, gpuWork } from './webgpu_core/gpu_work.mjs';
@@ -20,7 +20,7 @@ export async function checkSupport() {
   try { adapter = await navigator.gpu.requestAdapter(); } catch (e) {}
   if (!adapter) return { ok: false, missing: ['a WebGPU adapter'] };
   if (!adapter.features.has('shader-f16')) missing.push("the 'shader-f16' feature");
-  // E1041f (run 281): `subgroups` is optional — without it (Safari 26.1) the attention sums partials through workgroup
+  // `subgroups` is optional — without it (Safari 26.1) the attention sums partials through workgroup
   // memory, which needs ≥ 20 KB of it (the default limit is 16 KB; the device then requests the adapter's limit)
   const info = adapter.info || {};
   if (adapter.features.has('subgroups')) { if (info.subgroupMinSize !== undefined && info.subgroupMinSize < 4) missing.push(`subgroups of at least 4 lanes (adapter minimum ${info.subgroupMinSize})`); }
@@ -44,7 +44,7 @@ struct U { n: u32, off: u32, a: u32, b: u32 };
 export async function createReranker(opts = {}) {
   if (opts.device) return buildReranker(opts.device, null, false, opts);
   const sup = await checkSupport();
-  // E780: shader-f16 is optional for the f32-math config (U16X storage); every other lack stays fatal
+  // shader-f16 is optional for the f32-math config (U16X storage); every other lack stays fatal
   const miss = sup.missing.filter((m) => !(m.includes('shader-f16') && opts.gemm32 && opts.pos32s));
   if (!sup.adapter || miss.length) throw new Error('tinyfused mxbai: this browser / GPU lacks ' + (miss.length ? miss : sup.missing).join(', '));
   const adapter = sup.adapter;
@@ -53,7 +53,7 @@ export async function createReranker(opts = {}) {
   const sg = adapter.features.has('subgroups');
   if (opts.pos32s) { const ch = opts.attCh || 8, rs = opts.attRs || 16, need = 2 * (31 + ch) * rs * 16 + 2 * ch * 256 + 128 * ch + 16 + (sg ? 0 : 512 * ch);
     if (adapter.limits.maxComputeWorkgroupStorageSize < need) throw new Error(`pos32s needs ${need} B of workgroup memory`); rl.maxComputeWorkgroupStorageSize = adapter.limits.maxComputeWorkgroupStorageSize; }
-  if (!sg) rl.maxComputeWorkgroupStorageSize = adapter.limits.maxComputeWorkgroupStorageSize;   // E1041f: + 4 KB partials
+  if (!sg) rl.maxComputeWorkgroupStorageSize = adapter.limits.maxComputeWorkgroupStorageSize;   // + 4 KB partials
   const lim = Object.keys(rl).length ? { requiredLimits: rl } : {};
   // the device we create is ours: destroyed if the build fails, and by release()
   return ownDevice(adapter, { requiredFeatures: [...(adapter.features.has('shader-f16') ? ['shader-f16'] : []), ...(sg ? ['subgroups'] : [])], ...lim },
@@ -61,10 +61,10 @@ export async function createReranker(opts = {}) {
 }
 
 async function buildReranker(device, adapter, ownsDevice, opts) {
-  const U16 = !!opts.u16x || !device.features.has('shader-f16'); // E780
+  const U16 = !!opts.u16x || !device.features.has('shader-f16');
   if (U16 && !(opts.gemm32 && opts.pos32s)) throw new Error('tinyfused mxbai: without shader-f16 only the f32-math config (gemm32 + pos32s) runs');
   const maxRows = opts.maxRows || 16 * 512;
-  // E792b: with gpuConv the conversion pipeline compiles asynchronously from here (overlaps fetch + parse)
+  // with gpuConv the conversion pipeline compiles asynchronously from here (overlaps fetch + parse)
   const GC0 = !opts.f32 && !!opts.gpuConv;
   const convPP = GC0 ? device.createComputePipelineAsync({ layout: 'auto', compute: { module: device.createShaderModule({ code: CONV_CODE, label: 'f32to16' }), entryPoint: 'main' }, label: 'f32to16' }) : null;
   let u8 = opts.modelBytes;
@@ -74,18 +74,18 @@ async function buildReranker(device, adapter, ownsDevice, opts) {
   const S_ = GPUBufferUsage.STORAGE, CD = GPUBufferUsage.COPY_DST, CS = GPUBufferUsage.COPY_SRC;
   const f32 = (n) => { const t = I[n]; if (!t || t.dtype !== 1) throw new Error('missing fp32 init ' + n); const c = t.raw.slice(); return new Float32Array(c.buffer, 0, c.byteLength / 4); };
   const stats = { inexact: 0, values: 0 };
-  const F32 = !!opts.f32; // E769: every weight stored as f32, f32 GEMM math, f32 position rows (no f16 anywhere)
-  const FM = F32 || !!opts.f32math; // E769b: f16-stored weights (exact: inexact 0), f32 GEMM math + f32 position rows
-  // E774 split: gemm32 / pos32 override FM per half (undefined = follow FM)
+  const F32 = !!opts.f32; // every weight stored as f32, f32 GEMM math, f32 position rows (no f16 anywhere)
+  const FM = F32 || !!opts.f32math; // f16-stored weights (exact: inexact 0), f32 GEMM math + f32 position rows
+  // split: gemm32 / pos32 override FM per half (undefined = follow FM)
   const G32 = opts.gemm32 !== undefined ? !!opts.gemm32 : FM, P32 = opts.pos32 !== undefined ? !!opts.pos32 : FM;
-  const P32S = !!opts.pos32s; // E775: f32 band staged in workgroup memory (replaces pos32's global reads)
+  const P32S = !!opts.pos32s; // f32 band staged in workgroup memory (replaces pos32's global reads)
   stats.f32 = F32; stats.f32math = FM; stats.gemm32 = G32; stats.pos32 = P32 && !P32S; stats.pos32s = P32S;
-  // E791: the exactness count is a property of the pinned file (inexact 0, E769b / E790); counted only on request.
+  // the exactness count is a property of the pinned file (inexact 0); counted only on request.
   const CHK = opts.checkExact !== undefined ? !!opts.checkExact : true;
   stats.checked = CHK;
   const toH = (a) => { if (F32) return a; const h = Float16Array.from(a); if (CHK) for (let i = 0; i < a.length; i++) if (h[i] !== a[i]) stats.inexact++; stats.values += a.length; return h; };
   const owned = [], loading = gpuWork(device);
-  /* E792: f32 → f16 on the GPU (opts.gpuConv). f32 bytes go through one reused 32 MB staging buffer; a compute pass writes
+  /* f32 → f16 on the GPU (opts.gpuConv). f32 bytes go through one reused 32 MB staging buffer; a compute pass writes
      pack2x16float pairs = the byte layout of Float16Array (element 2i in the low half), exact because every value is
      representable (inexact 0). The destination is read by the F16 and U16X kernels exactly as an uploaded Float16Array. */
   const GC = !F32 && !!opts.gpuConv;
@@ -96,7 +96,7 @@ async function buildReranker(device, adapter, ownsDevice, opts) {
     const n = u8b.byteLength / 4;
     const dst = device.createBuffer({ size: Math.max(16, Math.ceil(Math.ceil(n / 2) * 4 / 16) * 16), usage: S_ | CD }); owned.push(dst);
     if (!convP) {
-      convP = convPA; // E792b: compiled async above
+      convP = convPA; // compiled async above
       stg = device.createBuffer({ size: CH * 4, usage: S_ | CD }); ub = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | CD });
     }
     const bg = bindGroup(device, 'mxbai reranker', { layout: convP.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: stg } }, { binding: 1, resource: { buffer: dst } }, { binding: 2, resource: { buffer: ub } }] });
@@ -144,7 +144,7 @@ async function buildReranker(device, adapter, ownsDevice, opts) {
     mk(gemm({ K: D, N: 3 * D, f32w: F32, f32math: G32 }), 'qkv'), mk(gemm({ K: D, N: D, f32w: F32, f32math: G32 }), 'o'), mk(gemm({ K: D, N: FF, act: 'gelu', f32w: F32, f32math: G32 }), 'i'), mk(gemm({ K: FF, N: D, f32w: F32, f32math: G32 }), 'out'),
     mk(gemm({ K: D, N: 2 * D, f32math: true, f32w: F32 }), 'pos'), mk(F32 ? embedLNv(true) : embedLN, 'emb'), mk(addLN(true), 'addln'), mk(addLN(false), 'ln'),
     mk(attention({ f32pos: P32, f32stage: P32S, ch: opts.attCh, rs: opts.attRs, noSG: !device.features.has('subgroups') }), 'att'), mk(attention({ clsOnly: true, f32pos: P32, f32stage: P32S, ch: opts.attCh, rs: opts.attRs, noSG: !device.features.has('subgroups') }), 'attC'), mk(gatherRows, 'gather'), mk(pool, 'pool')]);
-  if (stg) { await device.queue.onSubmittedWorkDone(); stg.destroy(); ub.destroy(); stg = ub = null; } // E792 staging freed
+  if (stg) { await device.queue.onSubmittedWorkDone(); stg.destroy(); ub.destroy(); stg = ub = null; } // staging freed
   const bg = (p, e) => bindGroup(device, 'mxbai reranker', { layout: p.getBindGroupLayout(0), entries: Object.entries(e).map(([b, r]) => ({ binding: Number(b), resource: { buffer: r } })) });
   const uni = (v) => up(new Uint32Array(v), GPUBufferUsage.UNIFORM | CD);
 
@@ -219,7 +219,7 @@ async function buildReranker(device, adapter, ownsDevice, opts) {
     device.queue.writeBuffer(dimsC, 0, new Uint32Array([1, B, 0, B]));
     for (let l = 0; l < L; l++) device.queue.writeBuffer(dimsA[l], 0, new Uint32Array([S, B, l * NPOS, M]));
     const enc = device.createCommandEncoder(), pass = enc.beginComputePass();
-    const SK = opts.skip; // E776 ablation profile only: 'att' | 'gemm' drops those dispatches (outputs meaningless)
+    const SK = opts.skip; // ablation profile only: 'att' | 'gemm' drops those dispatches (outputs meaningless)
     const run = (p, g, x, y = 1, z = 1) => {
       if (SK === 'att' && (p === pAtt || p === pAttC)) return;
       if (SK === 'gemm' && (p === pQkv || p === pO || p === pI || p === pOut)) return;
@@ -260,7 +260,7 @@ async function buildReranker(device, adapter, ownsDevice, opts) {
     return Array.from(s, (v, index) => ({ index, score: v })).sort((a, b) => b.score - a.score);
   }
   function release() { released = true; owned.forEach((b) => b.destroy()); if (ownsDevice) { try { device.destroy(); } catch (_) { /* already lost */ } } }
-  const dbg = opts.exposeBuffers ? { device, word, qkv0: layers[0].qkv, wout11: layers[L - 1].wout } : undefined; // E792 test hook only
+  const dbg = opts.exposeBuffers ? { device, word, qkv0: layers[0].qkv, wout11: layers[L - 1].wout } : undefined; // test hook only
   return { device, score, rerank, release, stats, _bufs: dbg, adapterInfo: adapter ? { vendor: adapter.info.vendor, architecture: adapter.info.architecture } : null };
 }
 

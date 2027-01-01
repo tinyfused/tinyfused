@@ -80,15 +80,23 @@ struct T5BartMetalEngine {
     id<MTLBuffer> b_self_k = nil, b_self_v = nil, b_cross_k = nil, b_cross_v = nil;
     std::vector<id<MTLBuffer>> b_enc_rel, b_dec_rel;
 
-    id<MTLBuffer> alloc_priv(size_t bytes) {
-        size_t sz = std::max<size_t>(bytes, 256);
-        return [mb.ctx.device newBufferWithLength:sz options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> alloc_priv(size_t bytes) { return mb.alloc_private(bytes); }
+
+    // After a call that failed, the next one makes its buffers and tables again.
+    int failed() {
+        cap_B = cap_S_enc = cap_S_dec = cap_logits = 0;
+        cached_enc_rel_S = cached_dec_rel_S = -1;
+        mb.drop({ &b_enc_ids, &b_dec_ids, &b_enc_mask, &b_dec_mask, &b_res, &b_xnorm, &b_enc_out_f32, &b_enc_out_f16, &b_qkv, &b_attn,
+                  &b_mlp_in, &b_mlp_out, &b_logits_pad, &b_logits, &b_logits_f16, &b_enc_f16_copy, &b_argmax, &b_argmax_pv,
+                  &b_argmax_pi, &b_finished, &b_gen_out, &b_self_k, &b_self_v, &b_cross_k, &b_cross_v });
+        return -1;
     }
 
     // `logits`: rows over the whole vocabulary that the call needs at once. A search looks at the last position of each text
     // only. Room for every position would be 10 GB for 32 texts of 128 tokens and the 250112 words of mT5.
-    void ensure_bufs(int B, int S_enc, int S_dec, int logits) {
-        if (B <= cap_B && S_enc <= cap_S_enc && S_dec <= cap_S_dec && logits <= cap_logits) return;
+    // false: no memory, see g_last_error.
+    bool ensure_bufs(int B, int S_enc, int S_dec, int logits) {
+        if (B <= cap_B && S_enc <= cap_S_enc && S_dec <= cap_S_dec && logits <= cap_logits) return true;
         cap_B = std::max(B, cap_B);
         cap_S_enc = std::max(S_enc, std::max(cap_S_enc, 1));
         cap_S_dec = std::max(S_dec, std::max(cap_S_dec, 1));
@@ -125,6 +133,7 @@ struct T5BartMetalEngine {
             b_cross_k = alloc_priv((size_t)dec_layers_n * cap_B * num_heads * cap_S_enc * head_dim * 2);
             b_cross_v = alloc_priv((size_t)dec_layers_n * cap_B * num_heads * cap_S_enc * head_dim * 2);
         }
+        return mb.has_room(g_last_error);
     }
 
     static inline int m4_epi_for(bool out_f32, float beta, int act) {
@@ -524,8 +533,9 @@ static int pick_constrained_token(
     int no_repeat_ngram, int eos_id,
     const int* history, int hist_len)
 {
-    if (forced_bos_id >= 0 && step == 0) return forced_bos_id;
+    // As in Transformers, the last token is the end, also where it is the first one.
     if (forced_eos_id >= 0 && step == max_new_tokens - 1) return forced_eos_id;
+    if (forced_bos_id >= 0 && step == 0) return forced_bos_id;
 
     std::unordered_set<int> banned;
     if (min_new_tokens > 0 && step < min_new_tokens) banned.insert(eos_id);
@@ -710,14 +720,14 @@ int tf_t5bart_encode_masked(
     @autoreleasepool {
         auto* eng = static_cast<T5BartMetalEngine*>(h);
         auto t0 = std::chrono::steady_clock::now();
-        eng->ensure_bufs(B, S_enc, 1, 1);
+        if (!eng->ensure_bufs(B, S_enc, 1, 1)) return eng->failed();
         std::memcpy([eng->b_enc_ids contents], enc_ids, (size_t)B * S_enc * 4);
         bool has_m = mask_has_zeros(enc_mask, B * S_enc);
         if (has_m) std::memcpy([eng->b_enc_mask contents], enc_mask, (size_t)B * S_enc * 4);
         eng->mb.begin_pass();
         eng->ensure_rel_tables(S_enc, 0);
         eng->run_encoder_gpu(B, S_enc, has_m);
-        if (!eng->mb.finish_pass(g_last_error)) return -1;
+        if (!eng->mb.finish_pass(g_last_error)) return eng->failed();
         std::memcpy(out_hidden, [eng->b_res contents], (size_t)B * S_enc * eng->d_model * 4);
         if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         return 0;
@@ -737,7 +747,7 @@ int tf_t5bart_decode_logits_masked(
     @autoreleasepool {
         auto* eng = static_cast<T5BartMetalEngine*>(h);
         auto t0 = std::chrono::steady_clock::now();
-        eng->ensure_bufs(B, S_enc, S_dec, B * S_dec);
+        if (!eng->ensure_bufs(B, S_enc, S_dec, B * S_dec)) return eng->failed();
         std::memcpy([eng->b_enc_ids contents], enc_ids, (size_t)B * S_enc * 4);
         std::memcpy([eng->b_dec_ids contents], dec_ids, (size_t)B * S_dec * 4);
         bool has_em = mask_has_zeros(enc_mask, B * S_enc);
@@ -758,7 +768,7 @@ int tf_t5bart_decode_logits_masked(
         }
         eng->precompute_cross_kv(B, S_enc);
         eng->run_decoder_steps_gpu(B, S_enc, S_dec, 0, has_em, has_dm);
-        if (!eng->mb.finish_pass(g_last_error)) return -1;
+        if (!eng->mb.finish_pass(g_last_error)) return eng->failed();
         std::memcpy(out_logits, [eng->b_logits contents], (size_t)B * S_dec * eng->vocab_size * 4);
         if (out_enc_hidden) {
             std::memcpy(out_enc_hidden, [eng->b_enc_out_f32 contents], (size_t)B * S_enc * eng->d_model * 4);
@@ -777,7 +787,7 @@ int tf_t5bart_decode_logits_masked_f16(
     @autoreleasepool {
         auto* eng = static_cast<T5BartMetalEngine*>(h);
         auto t0 = std::chrono::steady_clock::now();
-        eng->ensure_bufs(B, S_enc, S_dec, B * S_dec);
+        if (!eng->ensure_bufs(B, S_enc, S_dec, B * S_dec)) return eng->failed();
         std::memcpy([eng->b_enc_ids contents], enc_ids, (size_t)B * S_enc * 4);
         std::memcpy([eng->b_dec_ids contents], dec_ids, (size_t)B * S_dec * 4);
         bool has_em = mask_has_zeros(enc_mask, B * S_enc);
@@ -797,7 +807,7 @@ int tf_t5bart_decode_logits_masked_f16(
         }
         eng->precompute_cross_kv(B, S_enc);
         eng->run_decoder_steps_gpu(B, S_enc, S_dec, 0, has_em, has_dm, true);
-        if (!eng->mb.finish_pass(g_last_error)) return -1;
+        if (!eng->mb.finish_pass(g_last_error)) return eng->failed();
         std::memcpy(out_logits_f16, [eng->b_logits_f16 contents], (size_t)B * S_dec * eng->vocab_size * 2);
         if (out_enc_hidden_f16) {
             std::memcpy(out_enc_hidden_f16, [eng->b_enc_f16_copy contents], (size_t)B * S_enc * eng->d_model * 2);
@@ -822,7 +832,7 @@ int tf_t5bart_generate_greedy_opts(
         auto* eng = static_cast<T5BartMetalEngine*>(h);
         auto t0 = std::chrono::steady_clock::now();
         int total_steps = max_new_tokens + 1;
-        eng->ensure_bufs(B, S_enc, total_steps, B);
+        if (!eng->ensure_bufs(B, S_enc, total_steps, B)) return eng->failed();
         std::memcpy([eng->b_enc_ids contents], enc_ids, (size_t)B * S_enc * 4);
         bool has_em = mask_has_zeros(enc_mask, B * S_enc);
         if (has_em) std::memcpy([eng->b_enc_mask contents], enc_mask, (size_t)B * S_enc * 4);
@@ -858,7 +868,7 @@ int tf_t5bart_generate_greedy_opts(
                 [e setBytes:&sup length:sizeof(sup) atIndex:4];
                 eng->mb.disp_threads_1d(eng->p_step_update, B, 32);
             }, [&] { return std::all_of(p_fin, p_fin + B, [](int f) { return f != 0; }); }, g_last_error);
-            if (done_steps < 0) return -1;
+            if (done_steps < 0) return eng->failed();
             // Trim generated length to exact first step where every row reached EOS
             int generated = done_steps + 1;
             std::vector<int> row_fin((size_t)B, 0);
@@ -884,7 +894,7 @@ int tf_t5bart_generate_greedy_opts(
         eng->run_encoder_gpu(B, S_enc, has_em);
         eng->precompute_cross_kv(B, S_enc);
         eng->run_decoder_steps_gpu(B, S_enc, 1, 0, has_em, false);
-        if (!eng->mb.finish_pass(g_last_error)) return -1;
+        if (!eng->mb.finish_pass(g_last_error)) return eng->failed();
 
         int generated = 1;
         for (int step = 0; step < max_new_tokens; ++step) {
@@ -892,7 +902,7 @@ int tf_t5bart_generate_greedy_opts(
                 std::memcpy([eng->b_dec_ids contents], cur.data(), (size_t)B * 4);
                 eng->mb.begin_pass();
                 eng->run_decoder_steps_gpu(B, S_enc, 1, step, has_em, false);
-                if (!eng->mb.finish_pass(g_last_error)) return -1;
+                if (!eng->mb.finish_pass(g_last_error)) return eng->failed();
             }
 
             const float* logits = static_cast<const float*>([eng->b_logits contents]);

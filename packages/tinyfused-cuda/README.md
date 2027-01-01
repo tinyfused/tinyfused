@@ -1,15 +1,15 @@
 # `tinyfused-cuda`
 
-Use CUDA kernels on NVIDIA GPUs on Linux with your existing Python model library. Install the experimental backend through [`tinyfused[cuda]`](../../meta/README.md).
+Use CUDA kernels on NVIDIA GPUs on Linux with your existing Python model library.
 
 ## Use it
 
-You need Linux (x86_64 or aarch64), an NVIDIA GPU and Python 3.10 or later. The package installs the CUDA 12 libraries. For small inputs, prefer Python 3.12 or later.
+You need x86_64 Linux with glibc 2.35 or later (such as Ubuntu 22.04), an NVIDIA GPU and Python 3.10 or later. The package installs the CUDA 12 libraries. There is no ready package for aarch64 or an older glibc: there, pip tries to [build from source](../../docs/from-source.md#python), which needs a compiler and the CUDA 12 headers and was not tested. For small inputs, prefer Python 3.12 or later.
 
-This example uses Sentence Transformers. Run the command below or [install from source](../../docs/from-source.md#python) and add Sentence Transformers to the same environment.
+Install TinyFused and the libraries of the example. You can [build from source](../../docs/from-source.md#python) instead.
 
 ```sh
-python -m pip install 'tinyfused[cuda]' sentence-transformers
+python -m pip install 'tinyfused[cuda]' sentence-transformers==6.3.0 transformers==5.27.0
 ```
 
 Add `import tinyfused.auto` before the library that loads your model.
@@ -24,11 +24,11 @@ print(vectors.shape)
 print(getattr(model, "tinyfused", {}).get("calls"))
 ```
 
-Expect `(2, 384)`. The counters `{'accelerated': 1, 'original': 0}` confirm TinyFused handled the call. If you see `None`, the original library ran. Check the warning or run `python -m tinyfused doctor`.
+Expect `(2, 384)` and `{'accelerated': 1, 'original': 0}` when TinyFused handles the call. `None` means the model ran without a TinyFused adapter. With some other library versions, `compared` means both ran and you received the original result. Run `python -m tinyfused doctor` to check your setup.
 
 Use `TINYFUSED_DISABLE=1` to disable all acceleration or `TINYFUSED_DISABLE=text_enc,vit` to disable only those engines. [See the setup guide](../../docs/getting-started.md).
 
-For repeated calls, keep the model loaded. The first call can include weight conversion and kernel compilation. [Measure speed on your GPU](../../README.md#try-it).
+Keep the model loaded for repeated calls. The first call can include weight conversion and kernel compilation. [Measure speed on your GPU](../../README.md#try-it).
 
 ## Supported libraries and models
 
@@ -94,12 +94,12 @@ Most engines can try newer library versions by [comparing the first three calls]
 
 ## Limits
 
-- Tested on T4, L4, RTX 3090, A100 and RTX PRO 6000 Blackwell. Hopper cards, such as the H100, were not tested.
+- The 0.1.0 packages were tested on an RTX 3090. Earlier builds also ran on T4, L4, A100 and RTX PRO 6000 Blackwell. Hopper cards, such as the H100, were not tested.
 - **ResNet, ConvNeXt, EfficientNet, Swin and SegFormer need `dtype=torch.float16`.** In FP32 they run the original.
 - Text encoders need compute capability 7.5 or later. [Some engines require 8.0](DETAILS.md#hardware-scope). On older cards the original library runs.
 - The libraries are for CUDA 12. There is no build for CUDA 13.
 - Most kernels compute in FP16 even when the model uses FP32. Outputs may differ from the original.
-- `install()` and `uninstall()` act on [the whole process](../../docs/getting-started.md#one-switch-for-the-whole-process). Categories can share an engine, so `tinyfused.uninstall("rerank")` turns the embeddings off too.
+- `install()` and `uninstall()` act on [the whole process](../../docs/native-suites.md#one-switch-for-the-whole-process). Categories can share an engine, so `tinyfused.uninstall("rerank")` turns the embeddings off too.
 - T5 and BART are accelerated in `generate()`, and in the encoder of a model in FP16. A whole decoder pass, `model(...)`, runs the original, except for mT5 and UMT5.
 - When an accelerated call fails after it starts, it raises `tinyfused_runtime.TinyfusedError`. It is not repeated on the original, unless the device ran out of memory.
 - Calls on one native handle run one after the other. Create one model per thread for parallelism.

@@ -1292,7 +1292,8 @@ struct ViTCudaEngine {
                         const void* pw = wptr(post_ln_w);
                         const void* pb = wptr(post_ln_b);
                         ClsLnParams clp { B, S, D, cfg.ln_eps };
-                        if (f16_res_now) {
+                        // The second block already writes its result in FP16 only, when another block follows.
+                        if (f16_res_now || (use_f16_res_after_l1() && l == 1 && has_next)) {
                             void* args[] = { &d_res_h16, &pw, &pb, &d_dpt_tap[s], &clp };
                             launch(fn_dpt_tap_ln_h16, (uint32_t)M_p, 1, 1, ln_tpg, 1, 1, args);
                         } else {

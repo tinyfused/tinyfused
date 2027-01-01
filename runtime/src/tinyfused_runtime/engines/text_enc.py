@@ -1376,6 +1376,19 @@ def hf_s1_reason(
     return None
 
 
+def hf_short_reason(native: Any, input_ids: Any, dtype: Any) -> str | None:
+    """Leave short calls of wide models with few layers, such as DistilBERT, to PyTorch on a Mac.
+
+    On an M3 Pro DistilBERT and DistilRoBERTa without a head took 1.03 to 1.19 times as long as in PyTorch in FP32 up to
+    128 tokens, and 1.09 to 1.14 times in FP16 with 8. Longer calls and narrower models such as MiniLM are faster on the
+    kernels.
+    """
+    tokens = int(input_ids.shape[0]) * int(input_ids.shape[1])
+    if native.hidden_dim < 768 or native.num_layers > 6 or tokens > (128 if str(dtype) == "torch.float32" else 8):
+        return None
+    return f"{tokens} tokens in {dtype} take less time in the original"
+
+
 def hf_gate_common(
     dropin: Any, torch: Any, model: Any, config: Any, native: Any, model_type: str,
     input_ids: Any, attention_mask: Any, token_type_ids: Any, call_args: tuple[Any, ...],
@@ -1403,7 +1416,7 @@ def base_out_cls(model_type: str, *, plain_output: tuple[str, ...], pooling_type
     if model_type in plain_output:
         return outputs.BaseModelOutput, False
     if model_type == "electra":
-        return outputs.BaseModelOutputWithCrossAttentions, False
+        return outputs.BaseModelOutputWithPastAndCrossAttentions, False
     if model_type in pooling_types:
         return outputs.BaseModelOutputWithPooling, True
     return outputs.BaseModelOutputWithPoolingAndCrossAttentions, True
@@ -1855,7 +1868,11 @@ class HFTextRunner:
             return self.dropin.delegate(
                 self.record, self.original, dup_err, input_ids, attention_mask, *raw_call_args, **kwargs, **unused
             )
-        extra = (lambda lens: hf_s1_reason(self.model_type, self.task, self.native, input_ids, lens)) if self.cuda else None
+        extra = (
+            (lambda lens: hf_s1_reason(self.model_type, self.task, self.native, input_ids, lens))
+            if self.cuda
+            else (lambda lens: hf_short_reason(self.native, input_ids, self.dropin.model_dtype(self.model)))
+        )
         reason, dtype, mask_val, lens = hf_gate_common(
             self.dropin, torch, self.model, self.config, self.native, self.model_type,
             input_ids, attention_mask, tt, call_args, kwargs,

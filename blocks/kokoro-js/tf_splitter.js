@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // A port of kokoro-js 1.2.1's TextSplitterStream (src/splitter.js, Apache-2.0, (c) hexgrad / Xenova), re-expressed
 // from its published build (dist/kokoro.js) with readable names; behaviour must match it sentence for sentence
-// (gate E690 G6). Licence: Apache-2.0 for this file (see THIRD_PARTY_LICENSES.md); the rest of the package is MIT.
+//. Licence: Apache-2.0 for this file (see THIRD_PARTY_LICENSES.md); the rest of the package is MIT.
 
 const isSentenceEnd = (c, newlineEnds = true) => '.!?…。？！'.includes(c) || (newlineEnds && c === '\n');
 

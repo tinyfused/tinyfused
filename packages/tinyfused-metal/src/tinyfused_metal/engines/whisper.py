@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np  # type: ignore[import-not-found]
 from tinyfused_runtime import _ctranslate2, _openai_whisper, _whisper_loader
+from tinyfused_runtime._dropin_shared import none_if_full
 from tinyfused_runtime._env import resolve_weight_quant
 from tinyfused_runtime.engines import whisper as _shared
 
@@ -218,9 +219,11 @@ class _BMFeatureExtractor:
     ) -> Any:
         if not _faster_whisper_active(self._activation) or padding != 160 or chunk_length is not None:
             return self._base(waveform, padding=padding, chunk_length=chunk_length)
-        _, ms_mel, features = self._core.compute_mel(waveform, pad_mode=1, return_mel=True)
-        self._tel["total_ms_mel"] += ms_mel
-        return features
+        made = none_if_full(lambda: self._core.compute_mel(waveform, pad_mode=1, return_mel=True))
+        if made is None:
+            return self._base(waveform, padding=padding, chunk_length=chunk_length)
+        self._tel["total_ms_mel"] += made[1]
+        return made[2]
 
 
 def _faster_whisper_active(activation: Activation) -> bool:

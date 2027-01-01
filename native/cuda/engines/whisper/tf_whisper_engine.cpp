@@ -167,6 +167,17 @@ static inline float fp16_bits_to_f32(uint16_t h) {
 static inline void free_dev(void*& p) { if (p) { cudaFree(p); p = nullptr; } }
 static inline void free_pin(void*& p) { if (p) { cudaFreeHost(p); p = nullptr; } }
 
+// Allocations that belong together. After the first failure the others are not tried, and their pointers stay null.
+struct Room {
+    cudaError_t err = cudaSuccess;
+    void card(void*& p, size_t bytes)   { if (err == cudaSuccess && (err = cudaMalloc(&p, bytes)) != cudaSuccess) p = nullptr; }
+    void pinned(void*& p, size_t bytes) { if (err == cudaSuccess && (err = cudaMallocHost(&p, bytes)) != cudaSuccess) p = nullptr; }
+    bool made(const char* what) const {
+        if (err != cudaSuccess) g_last_error = std::string("No memory for ") + what + ": " + cudaGetErrorString(err);
+        return err == cudaSuccess;
+    }
+};
+
 struct WhisperCudaEngine {
     tfcuda::Context ctx;
     tfcuda::DeviceWeights weights;
@@ -581,10 +592,12 @@ struct WhisperCudaEngine {
         if (!alloc(&d_sup_mask,  (size_t)vocab)) return false;
         if (!alloc(&d_no_speech, 16)) return false;
 
-        cudaMallocHost(&h_state_pin,     sizeof(DecState));
-        cudaMallocHost(&h_prompt_pin,    (size_t)kMaxDecCtx * 4);
-        cudaMallocHost(&h_sup_pin,       (size_t)vocab);
-        cudaMallocHost(&h_no_speech_pin, 16);
+        Room room;
+        room.pinned(h_state_pin,     sizeof(DecState));
+        room.pinned(h_prompt_pin,    (size_t)kMaxDecCtx * 4);
+        room.pinned(h_sup_pin,       (size_t)vocab);
+        room.pinned(h_no_speech_pin, 16);
+        if (!room.made("the decoder's host buffers")) return false;
 
         // FP8 encoder on request. Everything is packed here: a graph capture cannot do it.
         use_fp8_enc = tfcuda::precision_opt_in(ctx, "TF_WHISPER_FP8_ENC", 89);
@@ -600,17 +613,23 @@ struct WhisperCudaEngine {
         return true;
     }
 
-    void ensure_mel_capacity(int n_samples, int n_frames) {
+    // False with g_last_error set if the card has no memory for it. The next call starts again then.
+    bool ensure_mel_capacity(int n_samples, int n_frames) {
+        Room room;
         if (n_samples > cap_audio) {
             free_dev(d_audio);
             cap_audio = std::max(n_samples, std::max(480000, cap_audio * 2));
-            cudaMalloc(&d_audio, (size_t)cap_audio * 4);
+            room.card(d_audio, (size_t)cap_audio * 4);
+            if (!d_audio) cap_audio = 0;
         }
         if (n_frames > cap_mel_frames) {
             free_dev(d_mel_full);
             cap_mel_frames = std::max(n_frames, std::max(6000, cap_mel_frames * 2));
-            cudaMalloc(&d_mel_full, (size_t)n_mels * cap_mel_frames * 4);
+            last_mel_frames = 0;
+            room.card(d_mel_full, (size_t)n_mels * cap_mel_frames * 4);
+            if (!d_mel_full) cap_mel_frames = 0;
         }
+        return room.made("the sound and its spectrogram");
     }
 
     // Twiddle `idx` of `n` as pocketfft's sincos_2pibyn computes it: a product of two table entries. Direct calls of
@@ -680,7 +699,7 @@ struct WhisperCudaEngine {
             g_last_error = "numpy_power: no kernel, no memory, or fewer than 201 samples";
             return -1;
         }
-        ensure_mel_capacity(n_samples, 1);
+        if (!ensure_mel_capacity(n_samples, 1)) return -1;
         cudaMemcpyAsync(d_audio, audio, (size_t)n_samples * 4, cudaMemcpyHostToDevice, ctx.stream);
         const void* tw = d_power_const;
         const void* win = (const double*)d_power_const + 2 * kPowerTwiddles;
@@ -712,7 +731,7 @@ struct WhisperCudaEngine {
         auto t0 = std::chrono::steady_clock::now();
         int right_pad = (pad_mode == 0) ? 480000 : 160;
         int n_frames  = (n_samples + right_pad) / 160;
-        ensure_mel_capacity(std::max(1, n_samples), std::max(1, n_frames));
+        if (!ensure_mel_capacity(std::max(1, n_samples), std::max(1, n_frames))) return -1;
         if (n_samples > 0) {
             cudaMemcpyAsync(d_audio, audio, (size_t)n_samples * 4, cudaMemcpyHostToDevice, ctx.stream);
         }

@@ -259,16 +259,16 @@ ${rowMeanVar(D, 'v')}
 // online softmax; thread t takes query t/4 and a quarter of each chunk's keys; max, sum and output partials are
 // combined over the 4 threads of a query with subgroupShuffleXor. Rows with no valid key (the all-masked tail) get 0.
 // qkv [M][3D] = q | k | v. Dispatch (rows/32, H).
-// E1041 (run 281) noSG = true: the same kernel for adapters without `subgroups` (Safari 26.1). The two butterfly sites
+// noSG = true: the same kernel for adapters without `subgroups` (Safari 26.1). The two butterfly sites
 // exchange through workgroup tiles that are free at that point (no extra workgroup memory: Ks + Vs already fill 32 KB):
 //  - chunk max: after a barrier (every lane done reading Ks) lane li writes cm to Ks[li].x; max over the 4 lanes of its
 //    query is exact in any order;
 //  - final sum / acc: after the loop, per value, (v[l] + v[l^1]) + (v[l^2] + v[l^3]) — the order the xor-1 then xor-2
-//    butterfly produces (fp add is commutative). Measured (E1041a / b): bitwise at short key ranges, NOT bitwise once a
+//    butterfly produces (fp add is commutative). Measured (/ b): bitwise at short key ranges, NOT bitwise once a
 //    lane has many keys — the compiler orders the accumulation loop differently in the two kernels; both kernels have
-//    the same max error vs an f64 reference, and the noSG profile passes the E570 gate (E1041c).
+//    the same max error vs an f64 reference, and the noSG profile passes the gate.
 // Requires CH·H4 ≥ 128 (true for every DH this kernel takes: CH·H4 = 1024).
-// The 4-lane reductions of the v3 / v3s attention kernels, with or without subgroups (E1041; see attention() below).
+// The 4-lane reductions of the v3 / v3s attention kernels, with or without subgroups (see attention below).
 export function laneReductions(noSG, H4) {
   const cmRed = noSG
     ? `workgroupBarrier(); Ks[li] = vec4f(cm, 0.0, 0.0, 0.0); workgroupBarrier();
@@ -351,7 +351,7 @@ ${outs}}`;
 // thread's dims, summed over the 4 lanes of the query with 2 shuffles, masked as in attention(); lane 0 writes the
 // score; pass 2 (after a barrier) — online-softmax rescale, p = exp(s − m), acc += p·V. Same packed key range and
 // sequence test as attention(). Dispatch (rows/32, H).
-// E1041e (run 281) noSG: the per-key 4-lane sum of the partial dots goes through workgroup memory instead of shuffles:
+// noSG: the per-key 4-lane sum of the partial dots goes through workgroup memory instead of shuffles:
 // keys in half-chunks of 16, every lane writes its partial dots Pd[li][k], a barrier, then every lane forms
 // (p[l] + p[l^1]) + (p[l^2] + p[l^3]) — the xor-1 / xor-2 butterfly's order. Pd = 128 × 16 f32 = 8 KB (Ks + Vs + Ss = 20 KB
 // at DH 64 → 28 KB ≤ the 32 KB limit). The later steps are unchanged (all 4 lanes hold the same d, as with shuffles).
@@ -471,7 +471,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   E[b * ${D / 4}u + li] = s * inverseSqrt(max(red[0], 1e-24));
 }`;
 
-// v0.6 (E515, copied verbatim from the lab's ce_kernels.js (MIT), the ms-marco kernel E503): attention ('v3s') =
+// v0.6 (copied verbatim from the lab's ce_kernels.js (MIT), the ms-marco kernel): attention ('v3s') =
 // attention ('v3') with the key-validity test staged in workgroup memory and a key chunk CH (paraphrase-ML-L12 uses CH 32,
 // +3.3 %). Different online-softmax chunking from v3 → NOT bitwise vs v3; gated per model. Dispatch (rows/32, H).
 export const attentionV3S = ({ D, DH, CH = 96, staged = true, noSG = false }) => {
@@ -479,7 +479,7 @@ export const attentionV3S = ({ D, DH, CH = 96, staged = true, noSG = false }) =>
   if (noSG && CH * H4 < 128) throw new Error('attentionV3S noSG: K tile smaller than the workgroup');
   let outs = '';
   for (let i = 0; i < per; i++) outs += `  o[row * ${D4}u + h * ${H4}u + part * ${per}u + ${i}u] = acc[part * ${per}u + ${i}u] * inv;\n`;
-  const { cmRed, endRed, enable } = laneReductions(noSG, H4);   // E1041
+  const { cmRed, endRed, enable } = laneReductions(noSG, H4);
   return /* wgsl */ `
 ${enable}
 @group(0) @binding(10) var<storage, read> rowSeq: array<u32>;

@@ -1,13 +1,13 @@
 // tinyfused Moonshine TINY — WebGPU speech-to-text (UsefulSensors/moonshine-tiny, MIT; weights from
 // onnx-community/moonshine-tiny-ONNX @ a6da1241, *_fp16.onnx files by this module's defaults; the package calls it all-f32, tf_asr.js:40). Greedy decoding, English.
 // Build #5: the base rc module (the lab's Moonshine rc moonshine.js 717b1de5…) with the dims passed to the
-// parameterised encoder / decoder (TINY_DIMS / TINY_DEC_DIMS, E435 / E437); every other line unchanged.
+// parameterised encoder / decoder (TINY_DIMS / TINY_DEC_DIMS); every other line unchanged.
 //   const asr = await createMoonshine({ onProgress });
 //   const text  = await asr.transcribe(pcm16k);          // one clip, M-1 decoder
 //   const texts = await asr.transcribeMany([pcm, ...]);  // many clips, continuous batching over 16 decoder slots
 // SPDX-License-Identifier: MIT
-// r14 (run 159): copied into @tinyfused/transformers as moont_*.js; + per-call budget and lazy many-clip build (E865,
-// same changes as moonshine.js for base, E861 / E862).
+// copied into @tinyfused/transformers as moont_*.js; + per-call budget and lazy many-clip build (
+// same changes as moonshine.js for base).
 import { bindGroup, gpuWork } from './webgpu_core/gpu_work.mjs';
 import { weightMap } from './moont_ref.js';
 import { createEncoder, frames, TINY_DIMS } from './moont_enc.js';
@@ -21,16 +21,16 @@ const URL_ = (f) => `https://huggingface.co/${MODEL.repo}/resolve/${MODEL.rev}/$
 export const MAX_SECONDS = 30;
 const H = TINY_DIMS.H, DD = TINY_DEC_DIMS;
 const SR = 16000, M = 16, SLOT_ROWS = 1280, ENC_ROWS = 8192, CKV_ROW_VALUES = DD.L * 2 * DD.H;
-const ckvBytesPerRow = (manyCT) => CKV_ROW_VALUES * (manyCT === 'dense32' ? 4 : 2);   // E880: dense32 stores f32 (run 163 fix)
+const ckvBytesPerRow = (manyCT) => CKV_ROW_VALUES * (manyCT === 'dense32' ? 4 : 2);   // dense32 stores f32 (fix)
 const maxNew = (n) => Math.floor(n / SR * 6.5) + 4;   // token budget per clip (same rule as the gate pages)
 
-// E1042 (Safari lever): no 'subgroups' (or noSG: true) → noSG profile ('red' GEMMs, 'v0' logits); transcript gate.
+// (Safari lever): no 'subgroups' (or noSG: true) → noSG profile ('red' GEMMs, 'v0' logits); transcript gate.
 export async function checkSupport({ many = false, manyCT = 'dense', needF16 = true, noSG = false } = {}) {
   const missing = [];
   if (typeof navigator === 'undefined' || !navigator.gpu) return { ok: false, missing: ['WebGPU (navigator.gpu)'] };
   let adapter = null; try { adapter = await navigator.gpu.requestAdapter(); } catch (e) {}
   if (!adapter) return { ok: false, missing: ['a WebGPU adapter'] };
-  if (needF16 && !adapter.features.has('shader-f16')) missing.push(`WebGPU feature 'shader-f16'`);   // E882: all-f32 configs need no shader-f16
+  if (needF16 && !adapter.features.has('shader-f16')) missing.push(`WebGPU feature 'shader-f16'`);   // all-f32 configs need no shader-f16
   const info = adapter.info || {};
   const sg = !noSG && adapter.features.has('subgroups');
   if (sg && info.subgroupMinSize !== undefined && (info.subgroupMinSize !== 32 || info.subgroupMaxSize !== 32)) missing.push(`subgroup size 32 (adapter reports ${info.subgroupMinSize}–${info.subgroupMaxSize})`);
@@ -64,13 +64,13 @@ async function fetchBytes(url, onBytes) {
   const out = new Uint8Array(got); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; } return out.buffer;
 }
 
-/* E866 probe options (defaults = the rc configuration): encTY / decTY storage type ('f16' | 'f32') of weights and GEMM
+/* probe options (defaults = the rc configuration): encTY / decTY storage type ('f16' | 'f32') of weights and GEMM
    tiles, CT = one-clip decoder cross-K/V cache ('dense' = f16 | 'f32') */
-/* E867 (r15, dev): manyTY = storage type of the many-clip decoder ('f16' = rc; 'f32' = the arrays-only route) */
-/* E880 (r15, dev): manyCT = cross-K/V cache of the many-clip decoder ('dense' = f16 = rc; 'dense32' = f32, same layout) */
+/* (r15, dev): manyTY = storage type of the many-clip decoder ('f16' = rc; 'f32' = the arrays-only route) */
+/* (r15, dev): manyCT = cross-K/V cache of the many-clip decoder ('dense' = f16 = rc; 'dense32' = f32, same layout) */
 export async function createMoonshine({ onProgress = () => {}, many = false, one = true, weights = 'fp16', encTY = 'f16', decTY = 'f16', CT = 'dense', manyTY = 'f16', manyCT = 'dense', noSG = false } = {}) {
   if (!one && !many) throw new Error('createMoonshine: one and many cannot both be false');
-  const allF32 = weights === 'fp32' && encTY === 'f32' && !one && manyTY === 'f32' && manyCT === 'dense32';   // E882
+  const allF32 = weights === 'fp32' && encTY === 'f32' && !one && manyTY === 'f32' && manyCT === 'dense32';
   const sup = await checkSupport({ many, manyCT, needF16: !allF32, noSG });
   if (!sup.ok) { const e = new Error('tinyfused/moonshine cannot run here: missing ' + sup.missing.join(', ')); e.missing = sup.missing; throw e; }
   const t = { start: performance.now() }; let bytes = 0;
@@ -80,7 +80,7 @@ export async function createMoonshine({ onProgress = () => {}, many = false, one
     fetchBytes(URL_('tokenizer.json'), onBytes).then((b) => JSON.parse(new TextDecoder().decode(b)))]);
   t.downloaded = performance.now();
   const a = sup.adapter;
-  const SG = sup.sg, gkMany = SG ? 'sgf' : 'red', gkOne = SG ? 'sgv' : 'red', lgMany = SG ? '4x4' : 'v0';   // E1042
+  const SG = sup.sg, gkMany = SG ? 'sgf' : 'red', gkOne = SG ? 'sgv' : 'red', lgMany = SG ? '4x4' : 'v0';
   // the device is ours from here: destroyed if the build fails, else returned as .device (and destroy())
   return ownDevice(a, { requiredFeatures: [...(a.features.has('shader-f16') ? ['shader-f16'] : []), ...(SG ? ['subgroups'] : [])], requiredLimits: { maxStorageBufferBindingSize: a.limits.maxStorageBufferBindingSize, maxBufferSize: a.limits.maxBufferSize, maxComputeWorkgroupStorageSize: a.limits.maxComputeWorkgroupStorageSize } }, async (dev) => {
     const WE = weightMap(eb), WD = weightMap(db);
@@ -167,7 +167,7 @@ export async function createMoonshine({ onProgress = () => {}, many = false, one
         const need = M * SLOT_ROWS * ckvBytesPerRow(manyCT);
         if (dev.limits.maxStorageBufferBindingSize < need || dev.limits.maxBufferSize < need) throw new Error(`many-clip decoder needs ${(need / 2 ** 20).toFixed(0)} MB storage buffers`);
         const t1 = performance.now();
-        const Em2 = createEncoder(dev, WE, { dims: TINY_DIMS, att: 'gemm', convK: 'jc', TY: encTY, maxSamples: maxS, maxRows: ENC_ROWS, maxClips: M });   // run 163: was 'f16' hard-coded
+        const Em2 = createEncoder(dev, WE, { dims: TINY_DIMS, att: 'gemm', convK: 'jc', TY: encTY, maxSamples: maxS, maxRows: ENC_ROWS, maxClips: M });   // was 'f16' hard-coded
         const DC2 = createDecoder(dev, WD, { dims: DD, M, ML, TY: manyTY, gemmK: gkMany, LG: lgMany, CT: manyCT, RC: M * SLOT_ROWS });
         Em = Em2; DC = DC2; await manyIds([new Float32Array(SR)]);
         t.manyBuiltMs = performance.now() - t1;

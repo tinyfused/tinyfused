@@ -1,4 +1,4 @@
-// Florence-2-base BART text encoder in WGSL (MIT, tinyfused lab, run 274, E1006 = build M2).
+// Florence-2-base BART text encoder in WGSL (MIT, tinyfused lab, = build M2).
 // SPDX-License-Identifier: MIT
 // d 768, 12 heads × 64, 6 post-LN layers, FFN 3072 GELU(erf), LN eps 1e-5, learned positions with offset 2,
 // layernorm_embedding before layer 0. Batch 1, no padding (attention mask all ones). Tokens [L][768] row-major, f32.
@@ -72,7 +72,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   if (ok) { for (var d = 0u; d < ${HD}u; d++) { Out[t * ${D}u + h * ${HD}u + d] = acc[d] / l; } }
 }`;
 
-// ATT2 (E1006b): 128 threads per (32-query tile, head). Thread li owns query row r = li / 4; scores for 8 keys
+// ATT2: 128 threads per (32-query tile, head). Thread li owns query row r = li / 4; scores for 8 keys
 // (cols (li % 4)·8 …) and output dims (li % 4)·16 … +16. Online softmax across 32-key tiles; row stats kept
 // redundantly in the 4 threads of a row (identical arithmetic → identical values).
 const ATT2 = (L) => `
@@ -104,7 +104,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   let t = q0 + r; if (t < ${L}u) { for (var i = 0u; i < 16u; i++) { Out[t * ${D}u + h * ${HD}u + part * 16u + i] = acc[i] / l; } }
 }`;
 
-// ATT3 (E1006c): ATT2 with the query row in registers (16 × vec4) and K / V tiles read as vec4 from workgroup memory.
+// ATT3: ATT2 with the query row in registers (16 × vec4) and K / V tiles read as vec4 from workgroup memory.
 const ATT3 = (L) => `
 @group(0) @binding(0) var<storage, read> Q: array<f32>;
 @group(0) @binding(1) var<storage, read_write> Out: array<f32>;
@@ -145,7 +145,7 @@ export function buildEncoder(dev, M, L, opts) {
   const buf = (n, data) => { const b = createBuffer({ size: Math.max(16, Math.ceil(n * 4 / 16) * 16), usage: U.STORAGE | U.COPY_DST | U.COPY_SRC }); if (data) dev.queue.writeBuffer(b, 0, data); return b; };
   const h16buf = (f32) => { const h = new Float16Array(f32.length); h.set(f32); const b = createBuffer({ size: Math.ceil(h.byteLength / 16) * 16, usage: U.STORAGE | U.COPY_DST }); dev.queue.writeBuffer(b, 0, h); return b; };
   const wbuf = (f32) => (st === 'f32' ? buf(f32.length, f32) : h16buf(f32));
-  // E1118 (run 346): opts.raw — weights from parseOnnxRaw go up as their file f16 bits (patched elements =
+  // opts.raw — weights from parseOnnxRaw go up as their file f16 bits (patched elements =
   // Float16Array(patched f32), the bytes h16buf gives); the fused QKV is a row interleave of the three f16 arrays
   // (exact only with qEpi, where Wq is not scaled).
   const RAW = !!opts.raw && st !== 'f32';
@@ -178,7 +178,7 @@ export function buildEncoder(dev, M, L, opts) {
     const o = findLin(new RegExp(p + 'self_attn\\.out_proj$')), f1 = findLin(new RegExp(p + 'fc1$')), f2 = findLin(new RegExp(p + 'fc2$'));
     if (i === 0) report.q_dims = q.W.dims;
     const Bc = new Float32Array(3 * D);
-    const qs = opts.qEpi ? 1 : 0.125; // E1026b: with qEpi the 1/8 is applied in the epilogue (Wq stays f16-exact)
+    const qs = opts.qEpi ? 1 : 0.125; // with qEpi the 1/8 is applied in the epilogue (Wq stays f16-exact)
     let WcBuf;
     if (RAW) { const qh = rawh(q.W), kh = rawh(k.W), vh = rawh(v.W), Hc = new Uint16Array(D * 3 * D);
       for (let r = 0; r < D; r++) { const s = r * D, d = r * 3 * D; Hc.set(qh.subarray(s, s + D), d); Hc.set(kh.subarray(s, s + D), d + D); Hc.set(vh.subarray(s, s + D), d + 2 * D); }

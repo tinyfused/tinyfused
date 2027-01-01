@@ -1,13 +1,13 @@
 // tinyfused Whisper tiny.en on WebGPU — transcribe() module (dev v0).
 // SPDX-License-Identifier: MIT
-// Path (all gated, unchanged): GPU log-mel (mel.js, E102 / E102b) → encoder (enc_gpu.js, arm 'H16' or 'W16'; W16 =
-// F32X bitwise, E111) → cross K / V (one fused GEMM per layer) → GPU greedy decoder (dec_gpu.js, E109 / E109b) with
+// Path (all gated, unchanged): GPU log-mel (mel.js) → encoder (enc_gpu.js, arm 'H16' or 'W16'; W16 =
+// F32X bitwise) → cross K / V (one fused GEMM per layer) → GPU greedy decoder (dec_gpu.js) with
 // the first window CB + 8 steps in one submit, then rounds of 8 steps as 4-step CBs (step8 'C4'), one 16-byte state
 // readback per round. Text = byte-level BPE decode of the ids (special tokens skipped) inside the call.
 // Calls are queued (one in flight). Audio: Float32Array, 16 kHz mono; > 30 s is truncated to the first 30 s (Whisper's
 // window; the long-form path = one call per consecutive 30 s window, done by the caller).
 // Not yet self-contained: `window` (periodic Hann 400) and `melFilters` ([80][201] slaney) are taken from the caller
-// (the dev pages pass tjs's WhisperFeatureExtractor tables, which E102 was gated on).
+// (the dev pages pass tjs's WhisperFeatureExtractor tables, which was gated on).
 import { gpuWork } from './webgpu_core/gpu_work.mjs';
 import { createMel } from './mel.js';
 import { createEncoder } from './enc_gpu.js';
@@ -48,13 +48,13 @@ export async function createWhisper(opts) {
     return ownDevice(adapter, { requiredFeatures: ['shader-f16'], requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize } }, (device) => createWhisper({ ...opts, device }));
   }
   const device = opts.device;
-  // r3 (E212): one shared loader (f16_weights.js); opts.weights 'f16' = lossless fp16 files + patch, guarded, fp32 fallback
+  // one shared loader (f16_weights.js); opts.weights 'f16' = lossless fp16 files + patch, guarded, fp32 fallback
   const { gcfg, tokJson, encW, decW, weightsInfo } = await F16W.loadWhisperWeights(get, { weights: opts.weights, model: opts.model });
   const gen = { eos: gcfg.eos_token_id, suppress: gcfg.suppress_tokens, beginSuppress: gcfg.begin_suppress_tokens };
   const prefix = [gcfg.decoder_start_token_id, gcfg.forced_decoder_ids[0][1]];
   const mel = createMel(device, { window: opts.window, melFilters: opts.melFilters });
   const E = createEncoder(device, encW, { arm: opts.encArm || 'H16' });
-  const dec = createDecoder(device, decW, { NC: 16, gen, fuseLN: true, fusePick: true });   // E128 fused LN, E129 argmax fold — both bitwise / ids identical
+  const dec = createDecoder(device, decW, { NC: 16, gen, fuseLN: true, fusePick: true });   // fused LN, argmax fold — both bitwise / ids identical
   const detok = makeDetokenizer(tokJson);
   // grow-only readback buffers (one for state, one for ids)
   const rb = (bytes) => device.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });

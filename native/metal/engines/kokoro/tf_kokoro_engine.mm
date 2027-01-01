@@ -445,8 +445,10 @@ struct KokoroEngine {
         }
     }
 
-    void ensure_dynamic_buffers(int T_aln) {
-        if (T_aln <= cap_aln) return;
+    // False with the reason in ctx.last_error when one of the buffers could not be made.
+    bool ensure_dynamic_buffers(int T_aln) {
+        if (T_aln <= cap_aln) return true;
+        tfmetal::Room room;
         int cap = std::max(256, ((T_aln + 63) / 64) * 64);
         cap_aln = cap;
         int cap_f0  = 2 * cap;
@@ -455,12 +457,12 @@ struct KokoroEngine {
         int cap_wav = 300 * cap_f0;    // 600 * cap
 
         auto mkPriv = [&](size_t bytes) {
-            return [ctx.device newBufferWithLength:std::max<size_t>(bytes, 256)
-                                           options:MTLResourceStorageModePrivate];
+            return room.kept([ctx.device newBufferWithLength:std::max<size_t>(bytes, 256)
+                                           options:MTLResourceStorageModePrivate]);
         };
         auto mkShared = [&](size_t bytes) {
-            return [ctx.device newBufferWithLength:std::max<size_t>(bytes, 256)
-                                           options:MTLResourceStorageModeShared];
+            return room.kept([ctx.device newBufferWithLength:std::max<size_t>(bytes, 256)
+                                           options:MTLResourceStorageModeShared]);
         };
 
         b_aln_idx = mkShared((size_t)cap * 4);
@@ -504,6 +506,20 @@ struct KokoroEngine {
         b_post         = mkPriv((size_t)cap_up1 * 22 * 4);
         b_istft_frames = mkPriv((size_t)cap_up1 * 20 * 4);
         b_audio_out    = mkShared((size_t)cap_wav * 4);
+        if (room.has_room(ctx.last_error)) return true;
+        drop_dynamic_buffers();
+        return false;
+    }
+
+    // The next call makes them again.
+    void drop_dynamic_buffers() {
+        cap_aln = 0;
+        cap_ext_noise_bytes = 0;
+        tfmetal::Room::drop({&b_aln_idx, &b_gates_x, &b_en, &b_asr, &b_shared, &b_fn_a, &b_fn_b, &b_fn_c, &b_fn_sc, &b_f0, &b_n,
+                             &b_f0_down, &b_n_down, &b_asr_res, &b_dec_in, &b_dec_x, &b_dec_mid, &b_dec_sc, &b_phase_low, &b_har_source,
+                             &b_har, &b_gen_x, &b_gen_src, &b_gen_rb, &b_gen_mid, &b_gen_acc, &b_xt, &b_act, &b_gen_stats,
+                             &residual_conv.points, &b_post, &b_istft_frames, &b_audio_out,
+                             &b_ext_noise, &b_inputs});
     }
 
     MPSMatrixMultiplication* get_mps_mm(int M, int N, int K, double beta) {
@@ -1086,6 +1102,10 @@ struct KokoroEngine {
         style_pred_off = style_buf_bytes;
         style_buf_bytes += 128 * 4;
         b_style_folded = [ctx.device newBufferWithLength:style_buf_bytes options:MTLResourceStorageModeShared];
+        if (!b_style_folded) {
+            ctx.last_error = "No memory for the styles of Kokoro";
+            return false;
+        }
 
         // Compile all pipelines (loaded instantaneously from MTLBinaryArchive after first run!)
         auto mk = [&](NSString* fn) -> id<MTLComputePipelineState> {
@@ -1151,8 +1171,9 @@ struct KokoroEngine {
         tfmetal::save_archive(ctx);
 
         // Allocate static frontend buffers
-        auto mkP = [&](size_t b) { return [ctx.device newBufferWithLength:b options:MTLResourceStorageModePrivate]; };
-        auto mkS = [&](size_t b) { return [ctx.device newBufferWithLength:b options:MTLResourceStorageModeShared]; };
+        tfmetal::Room room;
+        auto mkP = [&](size_t b) { return room.kept([ctx.device newBufferWithLength:b options:MTLResourceStorageModePrivate]); };
+        auto mkS = [&](size_t b) { return room.kept([ctx.device newBufferWithLength:b options:MTLResourceStorageModeShared]); };
         dur_row_bytes = [MPSMatrixDescriptor rowBytesForColumns:50 dataType:MPSDataTypeFloat32];
         b_input_ids  = mkS(kMaxPh * 4);
         b_bert_emb   = mkP(kMaxPh * 128 * 4);
@@ -1177,8 +1198,7 @@ struct KokoroEngine {
         b_eff_bias     = mkP(1120 * 4);
         b_dummy        = mkP(256);
 
-        ensure_dynamic_buffers(256);
-        return true;
+        return room.has_room(ctx.last_error) && ensure_dynamic_buffers(256);
     }
 
     int synthesize(
@@ -1210,6 +1230,17 @@ struct KokoroEngine {
         }
         using clk = std::chrono::steady_clock;
         auto t_start = clk::now();
+        // The first pass uses some of them too, and a failed call dropped them.
+        if (!ensure_dynamic_buffers(1)) return -1;
+
+        // Optional debug copy for bert & t_en
+        id<MTLBuffer> b_dbg_bert = nil, b_dbg_ten = nil;
+        if (dbg_bert) b_dbg_bert = [ctx.device newBufferWithLength:(size_t)T_ph * 768 * 4 options:MTLResourceStorageModeShared];
+        if (dbg_ten) b_dbg_ten = [ctx.device newBufferWithLength:(size_t)T_ph * 512 * 4 options:MTLResourceStorageModeShared];
+        if ((dbg_bert && !b_dbg_bert) || (dbg_ten && !b_dbg_ten)) {
+            ctx.last_error = "No memory for the stages of Kokoro";
+            return -1;
+        }
 
         // 1. Pre-fold all AdaIN (1+gamma, beta) on CPU (~0.08 ms)
         prefold_styles_cpu(ref_s);
@@ -1359,16 +1390,12 @@ struct KokoroEngine {
         }
         enc_bilstm(cb, tenc_lstm, ta, b_t_en, T_ph);
 
-        // Optional debug copy for bert & t_en
-        id<MTLBuffer> b_dbg_bert = nil, b_dbg_ten = nil;
         if (dbg_bert) {
-            b_dbg_bert = [ctx.device newBufferWithLength:(size_t)T_ph * 768 * 4 options:MTLResourceStorageModeShared];
             id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
             [bl copyFromBuffer:b_bert_x sourceOffset:0 toBuffer:b_dbg_bert destinationOffset:0 size:(size_t)T_ph * 768 * 4];
             [bl endEncoding];
         }
         if (dbg_ten) {
-            b_dbg_ten = [ctx.device newBufferWithLength:(size_t)T_ph * 512 * 4 options:MTLResourceStorageModeShared];
             id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
             [bl copyFromBuffer:b_t_en sourceOffset:0 toBuffer:b_dbg_ten destinationOffset:0 size:(size_t)T_ph * 512 * 4];
             [bl endEncoding];
@@ -1376,7 +1403,7 @@ struct KokoroEngine {
 
         [cb commit];
         tfmetal::wait_until_done(cb);
-        if (tfmetal::cb_chain_failed(cb, sent_cbs, ctx.last_error)) return -1;
+        if (tfmetal::cb_chain_failed(cb, sent_cbs, ctx.last_error)) { drop_dynamic_buffers(); return -1; }
 
         if (dbg_bert) std::memcpy(dbg_bert, [b_dbg_bert contents], (size_t)T_ph * 768 * 4);
         if (dbg_ten)  std::memcpy(dbg_ten,  [b_dbg_ten contents],  (size_t)T_ph * 512 * 4);
@@ -1415,7 +1442,7 @@ struct KokoroEngine {
             ctx.last_error = "Audio output exceeds max_audio buffer";
             return -2;
         }
-        ensure_dynamic_buffers(T_aln);
+        if (!ensure_dynamic_buffers(T_aln)) return -1;
 
         // Build alignment gather indices on CPU
         int* aln_ptr = (int*)[b_aln_idx contents];
@@ -1430,10 +1457,20 @@ struct KokoroEngine {
             size_t nb = (size_t)N_wav * 9 * 4;
             if (nb > cap_ext_noise_bytes) {
                 b_ext_noise = [ctx.device newBufferWithLength:nb options:MTLResourceStorageModeShared];
-                cap_ext_noise_bytes = nb;
+                cap_ext_noise_bytes = b_ext_noise ? nb : 0;
+                if (!b_ext_noise) {
+                    ctx.last_error = "No memory for the noise of Kokoro";
+                    return -1;
+                }
             }
             std::memcpy([b_ext_noise contents], ext_noise, nb);
             use_ext_noise = 1;
+        }
+
+        Dumps dumps { dbg_f0, dbg_n, dbg_dec, dbg_har_src };
+        if (!dumps.make(ctx.device, T_f0, N_wav)) {
+            ctx.last_error = "No memory for the stages of Kokoro";
+            return -1;
         }
 
         // =================================================================
@@ -1499,7 +1536,6 @@ struct KokoroEngine {
         }
 
         auto t_front_enc = clk::now();
-        Dumps dumps { dbg_f0, dbg_n, dbg_dec, dbg_har_src };
         if (!render(cb, T_aln, commit_mode, SourceParams { T_f0, N_wav, seed, use_ext_noise }, false, out_audio, dumps)) return -1;
         auto t_end = clk::now();
         if (out_ms_front) *out_ms_front = std::chrono::duration<double, std::milli>(t_front_enc - t_start).count();
@@ -1516,7 +1552,7 @@ struct KokoroEngine {
             ctx.last_error = "Kokoro decoder frames do not fit the audio buffer";
             return -2;
         }
-        ensure_dynamic_buffers(frames);
+        if (!ensure_dynamic_buffers(frames)) return -1;
         float styles[256] = {};
         std::memcpy(styles, style, 128 * sizeof(float));
         prefold_styles_cpu(styles);
@@ -1528,6 +1564,10 @@ struct KokoroEngine {
         size_t bytes = 0;
         for (const auto& input : inputs) bytes += input.floats * sizeof(float);
         if (bytes > b_inputs.length) b_inputs = [ctx.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+        if (!b_inputs) {
+            ctx.last_error = "No memory for the inputs of Kokoro's decoder";
+            return -1;
+        }
         id<MTLCommandBuffer> cb = [ctx.queue commandBuffer];
         id<MTLBlitCommandEncoder> copy = [cb blitCommandEncoder];
         size_t offset = 0;
@@ -1542,7 +1582,21 @@ struct KokoroEngine {
         return render(cb, frames, commit_mode, SourceParams { 2 * frames, samples, 0, 0 }, true, out_audio, {}) ? samples : -1;
     }
 
-    struct Dumps { float *f0 = nullptr, *n = nullptr, *dec = nullptr, *har_src = nullptr; };
+    struct Dumps {
+        float *f0 = nullptr, *n = nullptr, *dec = nullptr, *har_src = nullptr;
+        id<MTLBuffer> b_f0 = nil, b_n = nil, b_dec = nil, b_har_src = nil;
+        bool make(id<MTLDevice> device, int T_f0, int N_wav) {
+            tfmetal::Room room;
+            auto mk = [&](float* to, size_t floats) {
+                return to ? room.kept([device newBufferWithLength:floats * 4 options:MTLResourceStorageModeShared]) : nil;
+            };
+            b_f0 = mk(f0, (size_t)T_f0);
+            b_n = mk(n, (size_t)T_f0);
+            b_dec = mk(dec, (size_t)T_f0 * 512);
+            b_har_src = mk(har_src, (size_t)N_wav);
+            return !room.refused;
+        }
+    };
 
     // Decoder and generator, from b_asr, b_f0 and b_n. With `spectrum_ready` b_har is already filled.
     bool render(id<MTLCommandBuffer> cb, int T_aln, int commit_mode, const SourceParams& source, bool spectrum_ready,
@@ -1611,23 +1665,19 @@ struct KokoroEngine {
         }
 
         // Optional debug copies for F0, N, dec_out
-        id<MTLBuffer> b_dbg_f0 = nil, b_dbg_n = nil, b_dbg_dec = nil, b_dbg_hsrc = nil;
         if (dumps.f0) {
-            b_dbg_f0 = [ctx.device newBufferWithLength:(size_t)T_f0 * 4 options:MTLResourceStorageModeShared];
             id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-            [bl copyFromBuffer:b_f0 sourceOffset:0 toBuffer:b_dbg_f0 destinationOffset:0 size:(size_t)T_f0 * 4];
+            [bl copyFromBuffer:b_f0 sourceOffset:0 toBuffer:dumps.b_f0 destinationOffset:0 size:(size_t)T_f0 * 4];
             [bl endEncoding];
         }
         if (dumps.n) {
-            b_dbg_n = [ctx.device newBufferWithLength:(size_t)T_f0 * 4 options:MTLResourceStorageModeShared];
             id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-            [bl copyFromBuffer:b_n sourceOffset:0 toBuffer:b_dbg_n destinationOffset:0 size:(size_t)T_f0 * 4];
+            [bl copyFromBuffer:b_n sourceOffset:0 toBuffer:dumps.b_n destinationOffset:0 size:(size_t)T_f0 * 4];
             [bl endEncoding];
         }
         if (dumps.dec) {
-            b_dbg_dec = [ctx.device newBufferWithLength:(size_t)T_f0 * 512 * 4 options:MTLResourceStorageModeShared];
             id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-            [bl copyFromBuffer:b_gen_x sourceOffset:0 toBuffer:b_dbg_dec destinationOffset:0 size:(size_t)T_f0 * 512 * 4];
+            [bl copyFromBuffer:b_gen_x sourceOffset:0 toBuffer:dumps.b_dec destinationOffset:0 size:(size_t)T_f0 * 512 * 4];
             [bl endEncoding];
         }
 
@@ -1674,9 +1724,8 @@ struct KokoroEngine {
             [enc endEncoding];
         }
         if (dumps.har_src) {
-            b_dbg_hsrc = [ctx.device newBufferWithLength:(size_t)N_wav * 4 options:MTLResourceStorageModeShared];
             id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-            [bl copyFromBuffer:b_har_source sourceOffset:0 toBuffer:b_dbg_hsrc destinationOffset:0 size:(size_t)N_wav * 4];
+            [bl copyFromBuffer:b_har_source sourceOffset:0 toBuffer:dumps.b_har_src destinationOffset:0 size:(size_t)N_wav * 4];
             [bl endEncoding];
         }
 
@@ -1789,12 +1838,12 @@ struct KokoroEngine {
 
         [cb commit];
         tfmetal::wait_until_done(cb);
-        if (tfmetal::cb_chain_failed(cb, sent_cbs, ctx.last_error)) return false;
+        if (tfmetal::cb_chain_failed(cb, sent_cbs, ctx.last_error)) { drop_dynamic_buffers(); return false; }
 
-        if (dumps.f0)      std::memcpy(dumps.f0,      [b_dbg_f0 contents],   (size_t)T_f0 * 4);
-        if (dumps.n)       std::memcpy(dumps.n,       [b_dbg_n contents],    (size_t)T_f0 * 4);
-        if (dumps.dec)     std::memcpy(dumps.dec,     [b_dbg_dec contents],  (size_t)T_f0 * 512 * 4);
-        if (dumps.har_src) std::memcpy(dumps.har_src, [b_dbg_hsrc contents], (size_t)N_wav * 4);
+        if (dumps.f0)      std::memcpy(dumps.f0,      [dumps.b_f0 contents],   (size_t)T_f0 * 4);
+        if (dumps.n)       std::memcpy(dumps.n,       [dumps.b_n contents],    (size_t)T_f0 * 4);
+        if (dumps.dec)     std::memcpy(dumps.dec,     [dumps.b_dec contents],  (size_t)T_f0 * 512 * 4);
+        if (dumps.har_src) std::memcpy(dumps.har_src, [dumps.b_har_src contents], (size_t)N_wav * 4);
 
         std::memcpy(out_audio, [b_audio_out contents], (size_t)N_wav * 4);
         return true;
@@ -1811,6 +1860,7 @@ struct KokoroEngine {
         id<MTLBuffer> bmid = [ctx.device newBufferWithLength:x_bytes options:MTLResourceStorageModePrivate];
         id<MTLBuffer> bxt = [ctx.device newBufferWithLength:(size_t)T * C * 4 options:MTLResourceStorageModePrivate];
         id<MTLBuffer> bw1[3], bb1[3], bw2[3], bb2[3];
+        if (!bx || !bmid || !bxt) return -1.0;
 
         // Deterministic pseudo-random inputs & weights
         std::vector<float> x_init(T * C);
@@ -1823,6 +1873,7 @@ struct KokoroEngine {
             bw2[m] = [ctx.device newBufferWithLength:w_bytes options:MTLResourceStorageModeShared];
             bb1[m] = [ctx.device newBufferWithLength:b_bytes options:MTLResourceStorageModeShared];
             bb2[m] = [ctx.device newBufferWithLength:b_bytes options:MTLResourceStorageModeShared];
+            if (!bw1[m] || !bw2[m] || !bb1[m] || !bb2[m]) return -1.0;
             w1f[m].resize(K_sz * C * C); w2f[m].resize(K_sz * C * C);
             b1f[m].resize(C); b2f[m].resize(C);
             float* pw1 = (float*)[bw1[m] contents];
@@ -2068,7 +2119,9 @@ int tf_kk_debug_stages(
 double tf_piper_resblock_bench(void* handle, int T, int C, int K_sz, int n_iters, double* out_max_diff, double* out_tflops) {
     @autoreleasepool {
         if (!handle) return -1.0;
-        return static_cast<KokoroEngine*>(handle)->piper_resblock_bench(T, C, K_sz, n_iters, out_max_diff, out_tflops);
+        double ms = static_cast<KokoroEngine*>(handle)->piper_resblock_bench(T, C, K_sz, n_iters, out_max_diff, out_tflops);
+        if (ms < 0) g_last_error = "No memory for the benchmark";
+        return ms;
     }
 }
 

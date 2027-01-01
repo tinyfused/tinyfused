@@ -1,6 +1,6 @@
 // @tinyfused/piper-tts-web — drop-in for @mintplex-labs/piper-tts-web 1.0.5. MIT.
 // SPDX-License-Identifier: MIT
-// Package entry. Same code as the measured dev file tf_piper_dropin.js (E640d / E640f) except: the original is
+// Package entry. Same code as the measured dev file tf_piper_dropin.js except: the original is
 // imported by its own package name `@mintplex-labs/piper-tts-web` (peer dependency since 0.1.4; up to 0.1.3 an alias
 // dependency `piper-tts-web-original`), its phonemizer chunk is
 // resolved relative to the original's own module URL, and the chunking helper is not exported.
@@ -13,7 +13,7 @@
 // Behaviour copied from the original on purpose: the singleton (a second constructor call returns the first instance and
 // only updates voiceId / progress; the model is NOT reloaded), the 400-character chunking, progress / logger calls, the
 // OPFS cache (same "piper" directory and file names, so both share downloads), the 16-bit WAV Blob.
-// 0.1.4 (install model, DIRECTION §2, E1059): the original is a peer dependency imported by its own name (exact 1.0.5);
+// 0.1.4 (install model): the original is a peer dependency imported by its own name (exact 1.0.5);
 // the npm alias install is no longer supported (under it this module would import itself). The original has no
 // version constant, so the check is its sorted export-name set; on any other set every session goes to the original.
 import * as O from '@mintplex-labs/piper-tts-web';
@@ -25,7 +25,7 @@ import { createPiper, createPiperFromBlobs, checkSupport, packOnly, packKey, ser
 export { TESTED_PIPER_TTS_WEB } from './piper_version.js';
 const VERSION_REASON = versionReason(O);
 
-// E1128 (dev): packed-weight cache in OPFS (directory "tinyfused-piper", one file per gated model sha256 + pack version +
+// packed-weight cache in OPFS (directory "tinyfused-piper", one file per gated model sha256 + pack version +
 // f16 / decF32). Written once after a miss (off the critical path), read on later visits; any read / parse problem = miss.
 const PACK_DIR = 'tinyfused-piper';
 async function opfsDir(name, create = true) {
@@ -53,7 +53,7 @@ async function writePack(key, rec, meta = null) {
     return ab.byteLength;
   } catch (_) { return -1; }
 }
-// E1138: after a pack write, delete .pack files this version can never read: another PACK_VERSION, or a model sha that
+// after a pack write, delete.pack files this version can never read: another PACK_VERSION, or a model sha that
 // is not one of this version's gated voices (ACCEL). Packs of the current version for other gated voices and for the
 // other precision (-h / -f) are kept. Runs only inside the deferred write (off the first-audio path); any error is
 // ignored. A tab still running older code that loses its pack takes its miss path (same audio) and rewrites it.
@@ -133,9 +133,9 @@ export async function buildPackCache(voiceId) {
   const n = await writePack(packKey(want, sup.f16, false), rec, verifiedMeta);
   return { ok: n > 0, bytes: n, items: rec.items.length };
 }
-// E1131 (dev): our own OPFS copy of the phonemizer .data (the same bytes the HTTP cache serves), keyed by its URL.
-// Chrome's HTTP disk cache delivers this file in ≈ 125–145 ms on the M1 (E1130 resource timing); OPFS read ≈ 1 GB/s.
-// E1134: only for version-pinned URLs (an exact `@x.y.z` in the path, as the default jsDelivr URL
+// our own OPFS copy of the phonemizer.data (the same bytes the HTTP cache serves), keyed by its URL.
+// Chrome's HTTP disk cache delivers this file in ≈ 125–145 ms on the M1 (resource timing); OPFS read ≈ 1 GB/s.
+// only for version-pinned URLs (an exact `@x.y.z` in the path, as the default jsDelivr URL
 // .../piper-wasm@1.0.0/... has): the bytes behind such a URL never change, and the key is the URL, so a new version is
 // a new key. Any other URL (self-hosted, @latest, a range) is fetched over HTTP as before, never copied.
 const phonPinned = (url) => { try { const u = new URL(String(url), globalThis.location?.href); return u.protocol === 'https:' && /@\d+\.\d+\.\d+\//.test(u.pathname); } catch (_) { return false; } };
@@ -205,7 +205,7 @@ async function loadPhonemizer() {
   if (typeof import.meta.resolve !== 'function') throw new Error('import.meta.resolve unavailable');
   return import(new URL(PHON_CHUNK, import.meta.resolve('@mintplex-labs/piper-tts-web')).href);
 }
-// v3 (dev, E730): four gated voices (E427 gate vs ORT per voice; lessac / amy / ryan need the folded-Exp loader path of
+// v3: four gated voices (gate vs ORT per voice; lessac / amy / ryan need the folded-Exp loader path of
 // the dev piper.js); the sha256 is of the model bytes the original library downloads for that id.
 const ACCEL = {
   'en_US-ljspeech-medium': '6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22',
@@ -1226,7 +1226,7 @@ export class TtsSession {
       this.#tapStat = null; undo();
     }
   }
-  // Scoped XMLHttpRequest answer for the one .data URL (E905); returns the undo function.
+  // Scoped XMLHttpRequest answer for the one.data URL; returns the undo function.
   #answerData() {
     const d = this.#tapData; if (!d || typeof XMLHttpRequest === 'undefined') return () => {};
     const XP = XMLHttpRequest.prototype, open0 = XP.open, send0 = XP.send, K = Symbol('tfD');

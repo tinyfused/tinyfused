@@ -13,9 +13,10 @@ The engines use `Metal.framework`, `MetalPerformanceShaders.framework`, `Foundat
 
 ## Hardware scope
 
-The wheel targets Apple Silicon on macOS 13 or later (`macosx_13_0_arm64`). Tests covered M1 and M3 Pro. M2, M4 and macOS 13–15 are untested. The [source build](#build) requires the macOS 26 SDK or newer.
+The wheel targets Apple Silicon on macOS 13 or later (`macosx_13_0_arm64`). The 0.1.0 wheel was tested on an M3 Pro. Earlier builds also ran on an M1. M2, M4 and macOS 13–15 are untested. The [source build](#build) requires the macOS 26 SDK or newer.
 
 - For rerankers, [load the model in FP16](../../docs/native-suites.md#embeddings-with-sentence-transformers). FP32 rerankers use the original library.
+- DistilBERT, DistilRoBERTa and other text encoders with up to 6 layers and a width of 768 or more use the original library for short calls: up to 128 tokens in the whole batch in FP32, up to 8 in FP16. PyTorch is faster there.
 - The **Kokoro adapter** accelerates only the decoder. The decoder uses FP32 and the preceding LSTM retains half-precision weights. The standalone half-precision configuration failed the MPS audio comparison.
 
 ## Installation by name

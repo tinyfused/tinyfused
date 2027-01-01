@@ -1,4 +1,4 @@
-// tinyfused Moonshine base encoder on WebGPU (dev, E361).
+// tinyfused Moonshine base encoder on WebGPU.
 // SPDX-License-Identifier: MIT
 // Stem convs as GEMMs (im2col views in loadA), two-pass GroupNorm stats fused into conv2's loads, 8 pre-LN layers:
 // LN → QKV GEMM → attention (RoPE from a CPU-f64 cos / sin table, online softmax) → dense GEMM + residual → LN →
@@ -16,7 +16,7 @@ const PRM = `struct Pm { M: u32, L: u32, a: u32, b: u32 }
 const rows = (R, f) => Array.from({ length: R }, (_, r) => f(r)).join('\n');
 // GEMM: 128 threads, tile 64 × 64 (from the SlimSAM gemm3 layout); W K-major [KP][NP] (zero-padded); tiles and W in
 // TY ('f32' | 'f16' storage), f32 FMAs. Out[m][n] = epi(Σ_k loadA(m, k) · W[k][n]); rows m ≥ P.M skipped.
-// h16 (E381, needs TY f16; the Parakeet v0.3 recipe): f16 FMAs into f16 accumulators, flushed into the f32 ones every
+// h16 (needs TY f16; the Parakeet v0.3 recipe): f16 FMAs into f16 accumulators, flushed into the f32 ones every
 // 4 K-stages (32 k) and after the loop.
 export function gemm({ N, K, loadA, epi, TY = 'f32', KS = 8, h16 = false }) {
   const NP = Math.ceil(N / 64) * 64, KP = Math.ceil(K / KS) * KS;
@@ -73,7 +73,7 @@ const LOAD = {
   conv2: `let ci = k / 7u; let j = k % 7u; let x = A[(m * 3u + j) * 416u + ci]; return (x - R[0]) * R[1] * R[4u + ci] + R[420u + ci];`,
   conv3: `let ci = k / 3u; let j = k % 3u; return A[(m * 2u + j) * 832u + ci];`,
   row: (K) => `return A[m * ${K}u + k];`,
-  // E365: K ordered j · Cin + ci → the im2col row of output m is the contiguous span A[m · stride · Cin + k]
+  // K ordered j · Cin + ci → the im2col row of output m is the contiguous span A[m · stride · Cin + k]
   conv2jc: `let ci = k % 416u; let x = A[m * 1248u + k]; return (x - R[0]) * R[1] * R[4u + ci] + R[420u + ci];`,
   conv3jc: `return A[m * 1664u + k];`,
 };
@@ -97,7 +97,7 @@ fn main(@builtin(local_invocation_index) li: u32) {
   if (li == 0u) { Out[0] = mean; Out[1] = inverseSqrt(red[0] / f32(n) + ${eps.toExponential(6)}); Out[2] = 0.0; Out[3] = 0.0; }
   for (var c = li; c < 416u; c += 256u) { Out[4u + c] = G[c]; Out[420u + c] = Bv[c]; }
 }`;
-// E382 parallel GroupNorm stats: WG g owns elements [g·4096, (g+1)·4096) of X [P.M][416]; local two-pass (n, mean, M2)
+// parallel GroupNorm stats: WG g owns elements [g·4096, (g+1)·4096) of X [P.M][416]; local two-pass (n, mean, M2)
 // → GP[g]; then one WG combines with Chan's formula (M2 = Σ M2_g + Σ n_g (mean_g − mean)²) and writes R as gnStats.
 const GNC = 4096;
 const gnPart = `
@@ -197,15 +197,15 @@ export const frames = (L) => { const L1 = Math.floor((L - 127) / 64) + 1, L2 = M
 
 import { bindGroup } from './webgpu_core/gpu_work.mjs';
 import { kvPack, attGemm, softmax } from './moon_att.js';
-export function createEncoder(dev, WE, { TY = 'f32', maxSamples = 640000, eps = 1e-5, att = 'fused', convK = 'cj', maxRows = 0, maxClips = 16, h16 = false, gnPar = true } = {}) {   // gnPar default since E382   // h16: false | true (all GEMMs) | 'layers' (not the stem convs)
-  const owned = [];   // E870: every buffer this encoder creates, for destroy()
+export function createEncoder(dev, WE, { TY = 'f32', maxSamples = 640000, eps = 1e-5, att = 'fused', convK = 'cj', maxRows = 0, maxClips = 16, h16 = false, gnPar = true } = {}) {   // gnPar default since // h16: false | true (all GEMMs) | 'layers' (not the stem convs)
+  const owned = [];   // every buffer this encoder creates, for destroy
   const U = GPUBufferUsage, mk = (size, extra = 0) => { const b = dev.createBuffer({ size: Math.max(16, Math.ceil(size / 16) * 16), usage: U.STORAGE | U.COPY_DST | U.COPY_SRC | extra }); owned.push(b); return b; };
   const up = (arr) => { const b = mk(arr.byteLength); dev.queue.writeBuffer(b, 0, arr); return b; };
   const wUp = (f32) => up(TY === 'f16' ? new Float16Array(f32) : f32);
   const pipes = new Map(), pipe = (code) => { if (!pipes.has(code)) pipes.set(code, dev.createComputePipeline({ layout: 'auto', compute: { module: dev.createShaderModule({ code }), entryPoint: 'main' } })); return pipes.get(code); };
   const { L1: L1m, L2: L2m, T: Tm } = frames(maxSamples);
   const pcmB = mk(maxSamples * 4), c1B = mk(L1m * H * 4), gnB = mk((4 + 2 * H) * 4), c2B = mk(L2m * 2 * H * 4);
-  const RM = Math.max(Tm, maxRows);   // E376: layer buffers hold the stacked rows of several clips
+  const RM = Math.max(Tm, maxRows);   // layer buffers hold the stacked rows of several clips
   const x0B = mk(Tm * H * 4), xB = mk(RM * H * 4), hB = mk(RM * H * 4), qkvB = mk(RM * QKVN * 4), oB = mk(RM * H * 4), fB = mk(RM * FF * 4), outB = mk(RM * H * 4);
   const dummy = mk(16), dummy2 = mk(16);
   const uni = () => { const b = dev.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST }); owned.push(b); return b; };
@@ -286,6 +286,6 @@ export function createEncoder(dev, WE, { TY = 'f32', maxSamples = 640000, eps = 
       ps.end(); return rows;
     },
     encode(enc, pcm, upto = Infinity) { const f = this.stem(enc, pcm, 0); if (upto > NSTEM) this.layers(enc, [f.T], upto); return f; },
-    destroy() { for (const b of owned) b.destroy(); owned.length = 0; },   // E870: only when no submitted work uses it
+    destroy() { for (const b of owned) b.destroy(); owned.length = 0; },   // only when no submitted work uses it
   };
 }

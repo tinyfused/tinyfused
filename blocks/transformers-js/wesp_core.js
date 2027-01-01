@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-// WeSpeaker ResNet34-LM WebGPU core (tinyfused). One dynamic build for all lengths (E1102), E1095 pre-pack,
-// E1100 activation pool, 5-s buffer buckets grown on demand (E1101). Storage type T = 'f16' (Apple, shader-f16;
-// gated E1090) or 'f32' (adapters without shader-f16, e.g. Linux / NVIDIA Chrome; E1103). Math is f32 in both,
+// WeSpeaker ResNet34-LM WebGPU core (tinyfused). One dynamic build for all lengths, pre-pack,
+// activation pool, 5-s buffer buckets grown on demand. Storage type T = 'f16' (Apple, shader-f16;
+// gated) or 'f32' (adapters without shader-f16, e.g. Linux / NVIDIA Chrome). Math is f32 in both,
 // except the f16 GEMM's 32-k inner accumulation (as gated on the M1).
-// Drop-in additions (run 334, web/wesp-dropin-r1; kernels and the audio path unchanged from wesp-f32-m1):
+// Drop-in additions (web/wesp-dropin-r1; kernels and the audio path unchanged from wesp-f32-m1):
 //   parseOnnx() also returns the graph's output names; run(audio, { features: true }) also returns the
 //   mean-normalised log-mel features [TF x 80] (f32, the processor's `input_features` contract) read back from the
 //   same submit; runFeatures(feats, TF) runs the trunk from given features (model-only path; skips fbank and CMN).
@@ -290,7 +290,7 @@ export async function makeNet(dev, graph, frontend, { T = 'f16', firstTF = 1000 
   if (convs.length !== 36) throw new Error('expected 36 convs');
   const SB = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
   const cache = new Map();
-  // E1154: the cache holds the compile PROMISE per code, so every distinct pipeline compiles in parallel; build() awaits them at its end.
+  // the cache holds the compile PROMISE per code, so every distinct pipeline compiles in parallel; build awaits them at its end.
   const pipe = (code) => { if (cache.has(code)) return cache.get(code);
     const pr = (async () => { const m = dev.createShaderModule({ code }); const ci = await m.getCompilationInfo(); const bad = ci.messages.filter((x) => x.type === 'error');
       if (bad.length) throw new Error('WGSL: ' + bad.map((x) => `${x.lineNum}:${x.message}`).join(' | ').slice(0, 600));

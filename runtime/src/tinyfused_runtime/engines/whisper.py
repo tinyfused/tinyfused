@@ -18,6 +18,8 @@ from weakref import ReferenceType, ref
 
 import numpy as np  # type: ignore[import-not-found]
 from tinyfused_runtime import _ctranslate2, _openai_whisper, _sound_files, _whisper_loader
+from tinyfused_runtime._dropin_shared import MEMORY_FULL, none_if_full
+from tinyfused_runtime._model_watch import LoadedWeights, global_hooks
 from tinyfused_runtime.engines._ctypes_wrapper import CTypesABI, native_call
 
 WHISPER_CORE_ABI = CTypesABI(
@@ -446,6 +448,9 @@ def whisper_core_detect_language(
 class OpenAIWhisperBase:
     """Shared base for openai-whisper drop-in wrappers with lazy PyTorch fallback."""
 
+    _stock_model: Any = None
+    _loaded: Any = None
+
     def _init_openai_common(
         self,
         *,
@@ -476,7 +481,6 @@ class OpenAIWhisperBase:
             )
         self._original_loader = original_loader
         self._activation = activation
-        self._stock_model = None
         self._core = core
         self.dims = wm.ModelDimensions(
             n_mels=core.n_mels,
@@ -498,11 +502,29 @@ class OpenAIWhisperBase:
 
     def _get_stock(self) -> Any:
         if self._stock_model is None:
-            self._stock_model = self._original_loader(self._name, **self._load_kwargs)
+            stock = self._original_loader(self._name, **self._load_kwargs)
+            if callable(getattr(stock, "parameters", None)):
+                self._loaded = LoadedWeights(stock)
+            self._stock_model = stock
         return self._stock_model
+
+    def _changed(self) -> bool:
+        """Tell whether the program changed the model of PyTorch, which it gets with the first attribute."""
+        if self._loaded is None:
+            return global_hooks()  # they see each layer, and here no layer runs
+        return not self._loaded.same(self._stock_model)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._get_stock()(*args, **kwargs)
 
     def __getattr__(self, item: str) -> Any:
         return getattr(self._get_stock(), item)
+
+    def __setattr__(self, item: str, value: Any) -> None:
+        if item in ("encoder", "decoder"):
+            setattr(self._get_stock(), item, value)
+        else:
+            super().__setattr__(item, value)
 
 
 @dataclass
@@ -679,9 +701,13 @@ class CT2ProxyBase:
         output = WhisperEncodedAudio(
             self._core, np.array(arr, dtype=np.float32, order="C", copy=True)
         )
-        with self._core._lock:
-            self._ensure_encoding(output)
-        return output
+
+        def attempt() -> WhisperEncodedAudio:
+            with self._core._lock:
+                self._ensure_encoding(output)
+            return output
+
+        return self._dropin.or_original(self._tel, attempt, lambda: self._stock_encode(features, to_cpu=to_cpu))
 
     def detect_language(self, encoder_output: Any) -> Any:
         if (
@@ -692,6 +718,13 @@ class CT2ProxyBase:
             return self._get_real_ct2().detect_language(
                 self._stock_encoder_output(encoder_output)
             )
+        return self._dropin.or_original(
+            self._tel,
+            lambda: self._detected(encoder_output),
+            lambda: self._get_real_ct2().detect_language(self._stock_encoder_output(encoder_output)),
+        )
+
+    def _detected(self, encoder_output: WhisperEncodedAudio) -> Any:
         found = []
         n_win = len(encoder_output.mel_view) if self._multi_window else 1
         with self._core._lock:
@@ -892,7 +925,8 @@ class CT2ProxyBase:
             extra=extra,
             non_proxy_reason=self._non_proxy_reason,
         )
-        if reason is not None:
+
+        def original(reason: str) -> Any:
             return self._delegate_generate(
                 reason,
                 encoder_output,
@@ -913,6 +947,9 @@ class CT2ProxyBase:
                 num_hypotheses=num_hypotheses,
                 extra=extra,
             )
+
+        if reason is not None:
+            return original(reason)
         search = (
             self._build_suppress_mask(suppress_tokens),
             beam_size,
@@ -931,7 +968,9 @@ class CT2ProxyBase:
             self._xq,
             self._spb,
         )
-        results = self._decode_prompts(encoder_output, prompts, beam_size, search)
+        results = none_if_full(lambda: self._decode_prompts(encoder_output, prompts, beam_size, search))
+        if results is None:
+            return original(MEMORY_FULL)
         self._dropin.count_accelerated(self._tel)
         return results
 

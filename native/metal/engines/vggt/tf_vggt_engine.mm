@@ -155,7 +155,8 @@ private:
         if (!model.conv_bytes) return;
         conv_weights = [ctx.device newBufferWithLength:model.conv_bytes options:MTLResourceStorageModePrivate];
         auto pack = tfmetal::make_pipeline(ctx, @"vggt_pack_conv");
-        if (!conv_weights || !pack) throw std::runtime_error("Unable to prepare VGGT convolution weights");
+        if (!conv_weights) throw std::runtime_error("No memory for the VGGT convolution weights");
+        if (!pack) throw std::runtime_error("Unable to prepare VGGT convolution weights");
         begin();
         [encoder setComputePipelineState:pack];
         for (const auto& weight : model.conv_weights) {

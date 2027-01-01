@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// sam_device.js — E1168 C1: one GPUDevice per process for the SlimSAM model (slimsam.js) and its GPU post
-// (tf_sam_post.js via tf_sam.js). E1167 (RTX 3090, Deno 2.9.8 / wgpu): a second GPUDevice in one process made every
+// sam_device.js — C1: one GPUDevice per process for the SlimSAM model (slimsam.js) and its GPU post
+// (tf_sam_post.js via tf_sam.js). (RTX 3090, Deno 2.9.8 / wgpu): a second GPUDevice in one process made every
 // buffer on it fail ("not enough memory left") and broke the first device's map; one shared device passed.
 // The device enables 'shader-f16' when the adapter has it; the U16X kernels (no f16) run on such a device unchanged.
 // Models hold the device (holdSamDevice / releaseSamDevice): the last model's dispose() destroys it, as before, so its

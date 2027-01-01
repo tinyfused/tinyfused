@@ -199,6 +199,23 @@ inline int layers_per_commit(double layer, int layers) {
 // the CPU falls, and what the host does after the GPU and before the next call takes up to four times as long.
 // `last`: the call has sent the GPU everything, so this is the time for tf_metal_core_while_waiting.
 void wait_until_done(id<MTLCommandBuffer> cb, bool last = true);
+// Metal refuses a buffer above maxBufferLength, and nil in a pass gives a wrong answer without an error. An engine passes what it
+// makes through kept() and asks has_room() after the last one, before it writes to any of them.
+struct Room {
+    bool refused = false;
+    id<MTLBuffer> kept(id<MTLBuffer> made) { refused |= !made; return made; }
+    bool has_room(std::string& err) {
+        if (!refused) return true;
+        refused = false;
+        err = "No memory for the buffers of this call";
+        return false;
+    }
+    // After a refusal: what could be made would stay in memory while something else runs the call.
+    static void drop(std::initializer_list<__strong id<MTLBuffer>*> all) {
+        for (__strong id<MTLBuffer>* buf : all) *buf = nil;
+    }
+};
+
 // True when the committed+waited command buffer failed; writes a readable reason to err.
 bool cb_failed(id<MTLCommandBuffer> cb, std::string& err);
 // Same, for `last` plus every buffer committed before it on the same serial queue (all complete

@@ -61,7 +61,7 @@ export function quant8(W, cols) {
 }
 
 export class GpuDecoder {
-  static async create(device, onnxBytes, { WT = 'i8', u16x = false } = {}) {   // u16x: E842, encProj without shader-f16
+  static async create(device, onnxBytes, { WT = 'i8', u16x = false } = {}) {   // u16x: encProj without shader-f16
     const g = new GpuDecoder(); g.device = device; g.WT = WT;
     const I = floatInits(onnxBytes);
     const need = (n) => { if (!I[n]) throw new Error('missing initializer ' + n); return I[n]; };
@@ -73,7 +73,7 @@ export class GpuDecoder {
       return up(WT === 'f16' ? Float16Array.from(f32) : f32);
     };
     const empty = (bytes, usage = S | CD | CS) => device.createBuffer({ size: Math.ceil(bytes / 16) * 16, usage });
-    setVocab(need('joint.joint_net.2.bias').length - C2.NDUR);   // E879: v3 8193 / v2 1025 (incl. blank), from the file
+    setVocab(need('joint.joint_net.2.bias').length - C2.NDUR);   // v3 8193 / v2 1025 (incl. blank), from the file
     if (need('decoder.prediction.embed.weight').length !== C2.VOCAB * H) throw new Error(`embed table ${need('decoder.prediction.embed.weight').length / H} rows ≠ vocab ${C2.VOCAB}`);
     const Wo = need('onnx::MatMul_230'), WoP = new Float32Array(640 * C2.NOUTP);
     for (let k = 0; k < 640; k++) WoP.set(Wo.subarray(k * C2.NOUT, (k + 1) * C2.NOUT), k * C2.NOUTP);

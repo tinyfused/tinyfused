@@ -273,6 +273,7 @@ struct ParakeetEngine {
         b_pos_cache_h = [ctx.device newBufferWithLength:25 * layer_bytes options:MTLResourceStorageModePrivate];
         id<MTLBuffer> tmp_pe = [ctx.device newBufferWithLength:layer_bytes options:MTLResourceStorageModePrivate];
         id<MTLBuffer> tmp_p  = [ctx.device newBufferWithLength:layer_bytes options:MTLResourceStorageModePrivate];
+        if (!b_pos_cache_h || !tmp_pe || !tmp_p) { gpu_error = "No memory for the relative positions"; return; }
 
         id<MTLCommandBuffer> cb = [ctx.queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
@@ -312,32 +313,34 @@ struct ParakeetEngine {
         tfmetal::cb_failed(cb, gpu_error);
     }
 
-    void ensure_capacity(int n_samples, int t_mel, int t_enc) {
+    // False with the reason in gpu_error when one of the buffers could not be made; none of them is kept then.
+    bool ensure_capacity(int n_samples, int t_mel, int t_enc) {
+        tfmetal::Room room;
         if (n_samples > cap_samples) {
             cap_samples = std::max(n_samples, cap_samples * 2);
-            b_audio = [ctx.device newBufferWithLength:(NSUInteger)cap_samples * 4 options:MTLResourceStorageModeShared];
+            b_audio = room.kept([ctx.device newBufferWithLength:(NSUInteger)cap_samples * 4 options:MTLResourceStorageModeShared]);
         }
         if (t_mel > cap_t_mel) {
             cap_t_mel = std::max(t_mel, cap_t_mel * 2);
             int t1 = (cap_t_mel - 1) / 2 + 1;
-            b_mel_raw  = [ctx.device newBufferWithLength:(NSUInteger)cap_t_mel * 128 * 4 options:MTLResourceStorageModePrivate];
-            b_mel_norm = [ctx.device newBufferWithLength:(NSUInteger)cap_t_mel * 128 * 4 options:MTLResourceStorageModePrivate];
-            b_sub_a = [ctx.device newBufferWithLength:(NSUInteger)t1 * 64 * 256 * 2 options:MTLResourceStorageModePrivate];
-            b_sub_b = [ctx.device newBufferWithLength:(NSUInteger)t1 * 32 * 256 * 2 options:MTLResourceStorageModePrivate];
+            b_mel_raw  = room.kept([ctx.device newBufferWithLength:(NSUInteger)cap_t_mel * 128 * 4 options:MTLResourceStorageModePrivate]);
+            b_mel_norm = room.kept([ctx.device newBufferWithLength:(NSUInteger)cap_t_mel * 128 * 4 options:MTLResourceStorageModePrivate]);
+            b_sub_a = room.kept([ctx.device newBufferWithLength:(NSUInteger)t1 * 64 * 256 * 2 options:MTLResourceStorageModePrivate]);
+            b_sub_b = room.kept([ctx.device newBufferWithLength:(NSUInteger)t1 * 32 * 256 * 2 options:MTLResourceStorageModePrivate]);
         }
         if (t_enc > cap_t_enc) {
             cap_t_enc = std::max(t_enc, std::max(256, cap_t_enc * 2));
             size_t T = (size_t)cap_t_enc;
             size_t Lpos = 2 * T - 1;
-            b_res      = [ctx.device newBufferWithLength:T * 1024 * 4 options:MTLResourceStorageModePrivate];
-            b_xnorm    = [ctx.device newBufferWithLength:T * 1024 * 2 options:MTLResourceStorageModePrivate];
-            b_ff       = [ctx.device newBufferWithLength:T * 4096 * 2 options:MTLResourceStorageModePrivate];
-            b_pos_emb  = [ctx.device newBufferWithLength:Lpos * 1024 * 2 options:MTLResourceStorageModePrivate];
-            b_pos_p    = [ctx.device newBufferWithLength:Lpos * 1024 * 2 options:MTLResourceStorageModePrivate];
-            b_pos_ph   = [ctx.device newBufferWithLength:Lpos * 1024 * 2 options:MTLResourceStorageModePrivate];
-            b_attn_out = [ctx.device newBufferWithLength:T * 1024 * 2 options:MTLResourceStorageModePrivate];
-            b_conv_dw  = [ctx.device newBufferWithLength:T * 1024 * 2 options:MTLResourceStorageModePrivate];
-            b_enc_proj = [ctx.device newBufferWithLength:T * 640 * 4 options:MTLResourceStorageModePrivate];
+            b_res      = room.kept([ctx.device newBufferWithLength:T * 1024 * 4 options:MTLResourceStorageModePrivate]);
+            b_xnorm    = room.kept([ctx.device newBufferWithLength:T * 1024 * 2 options:MTLResourceStorageModePrivate]);
+            b_ff       = room.kept([ctx.device newBufferWithLength:T * 4096 * 2 options:MTLResourceStorageModePrivate]);
+            b_pos_emb  = room.kept([ctx.device newBufferWithLength:Lpos * 1024 * 2 options:MTLResourceStorageModePrivate]);
+            b_pos_p    = room.kept([ctx.device newBufferWithLength:Lpos * 1024 * 2 options:MTLResourceStorageModePrivate]);
+            b_pos_ph   = room.kept([ctx.device newBufferWithLength:Lpos * 1024 * 2 options:MTLResourceStorageModePrivate]);
+            b_attn_out = room.kept([ctx.device newBufferWithLength:T * 1024 * 2 options:MTLResourceStorageModePrivate]);
+            b_conv_dw  = room.kept([ctx.device newBufferWithLength:T * 1024 * 2 options:MTLResourceStorageModePrivate]);
+            b_enc_proj = room.kept([ctx.device newBufferWithLength:T * 640 * 4 options:MTLResourceStorageModePrivate]);
         }
         int need_mps_t = (t_enc <= kMpsAttnMaxT) ? t_enc : 0;
         if (need_mps_t > cap_mps_t) {
@@ -345,14 +348,24 @@ struct ParakeetEngine {
             size_t Tm = (size_t)cap_mps_t;
             NSUInteger ac_rb_max = [MPSMatrixDescriptor rowBytesForColumns:(NSUInteger)Tm dataType:MPSDataTypeFloat16];
             NSUInteger bd_rb_max = [MPSMatrixDescriptor rowBytesForColumns:(NSUInteger)(2 * Tm - 1) dataType:MPSDataTypeFloat16];
-            b_qu = [ctx.device newBufferWithLength:8 * Tm * 128 * 2 options:MTLResourceStorageModePrivate];
-            b_qv = [ctx.device newBufferWithLength:8 * Tm * 128 * 2 options:MTLResourceStorageModePrivate];
-            b_kh = [ctx.device newBufferWithLength:8 * Tm * 128 * 2 options:MTLResourceStorageModePrivate];
-            b_vh = [ctx.device newBufferWithLength:8 * Tm * 128 * 2 options:MTLResourceStorageModePrivate];
-            b_oh = [ctx.device newBufferWithLength:8 * Tm * 128 * 2 options:MTLResourceStorageModePrivate];
-            b_ac = [ctx.device newBufferWithLength:8 * Tm * ac_rb_max options:MTLResourceStorageModePrivate];
-            b_bd = [ctx.device newBufferWithLength:8 * Tm * bd_rb_max options:MTLResourceStorageModePrivate];
+            b_qu = room.kept([ctx.device newBufferWithLength:8 * Tm * 128 * 2 options:MTLResourceStorageModePrivate]);
+            b_qv = room.kept([ctx.device newBufferWithLength:8 * Tm * 128 * 2 options:MTLResourceStorageModePrivate]);
+            b_kh = room.kept([ctx.device newBufferWithLength:8 * Tm * 128 * 2 options:MTLResourceStorageModePrivate]);
+            b_vh = room.kept([ctx.device newBufferWithLength:8 * Tm * 128 * 2 options:MTLResourceStorageModePrivate]);
+            b_oh = room.kept([ctx.device newBufferWithLength:8 * Tm * 128 * 2 options:MTLResourceStorageModePrivate]);
+            b_ac = room.kept([ctx.device newBufferWithLength:8 * Tm * ac_rb_max options:MTLResourceStorageModePrivate]);
+            b_bd = room.kept([ctx.device newBufferWithLength:8 * Tm * bd_rb_max options:MTLResourceStorageModePrivate]);
         }
+        if (room.has_room(gpu_error)) return true;
+        drop_call_buffers();
+        return false;
+    }
+
+    // The next call makes them again.
+    void drop_call_buffers() {
+        cap_samples = cap_t_mel = cap_t_enc = cap_mps_t = 0;
+        tfmetal::Room::drop({&b_audio, &b_mel_raw, &b_mel_norm, &b_sub_a, &b_sub_b, &b_res, &b_xnorm, &b_ff, &b_pos_emb, &b_pos_p, &b_pos_ph,
+                             &b_attn_out, &b_conv_dw, &b_enc_proj, &b_qu, &b_qv, &b_kh, &b_vh, &b_oh, &b_ac, &b_bd});
     }
 
     void encode_mel_and_encoder(
@@ -371,7 +384,7 @@ struct ParakeetEngine {
         out_t_mel = t_mel;
         out_t_enc = t3;
 
-        ensure_capacity(n_samples, t_mel, t3);
+        if (!ensure_capacity(n_samples, t_mel, t3)) return;
         memcpy(b_audio.contents, audio, (size_t)n_samples * sizeof(float));
 
         id<MTLCommandBuffer> cb = [ctx.queue commandBuffer];
@@ -1396,6 +1409,14 @@ void* tf_pk_create(const char* common_msl_path, const char* parakeet_msl_path, c
         eng->b_out_dur   = [dev newBufferWithLength:(NSUInteger)eng->max_out_tokens * 4 options:MTLResourceStorageModeShared];
         eng->b_out_conf  = [dev newBufferWithLength:(NSUInteger)eng->max_out_tokens * 4 options:MTLResourceStorageModeShared];
 
+        for (id<MTLBuffer> made : {eng->b_state, eng->b_h0, eng->b_c0, eng->b_h1, eng->b_c1, eng->b_h0c, eng->b_c0c, eng->b_h1c, eng->b_c1c,
+                                   eng->b_pred_proj, eng->b_logits, eng->b_out_tok, eng->b_out_frm, eng->b_out_dur, eng->b_out_conf}) {
+            if (made) continue;
+            g_last_err = "No memory for the decoder state of Parakeet";
+            tf_pk_destroy(eng);
+            return nullptr;
+        }
+
         eng->m4.init(eng->ctx);
         eng->precompute_pos_cache();
         if (!eng->gpu_error.empty()) {
@@ -1405,7 +1426,11 @@ void* tf_pk_create(const char* common_msl_path, const char* parakeet_msl_path, c
             tf_pk_destroy(eng);
             return nullptr;
         }
-        eng->ensure_capacity(16000 * 30, 3005, 380);
+        if (!eng->ensure_capacity(16000 * 30, 3005, 380)) {
+            g_last_err = eng->gpu_error;
+            tf_pk_destroy(eng);
+            return nullptr;
+        }
         if (!eng->missing_key.empty()) {
             g_last_err = "Missing required tensor in .tfw.json: " + eng->missing_key;
             tf_pk_destroy(eng);
@@ -1448,9 +1473,9 @@ int tf_pk_transcribe(
         eng->gpu_error.clear();
         int t_mel = 0, t_enc = 0;
         eng->encode_mel_and_encoder(audio, n_samples, t_mel, t_enc, 24, layers_per_commit, out_ms_enc);
-        if (!eng->gpu_error.empty()) { g_last_err = eng->gpu_error; return -1; }
+        if (!eng->gpu_error.empty()) { g_last_err = eng->gpu_error; eng->drop_call_buffers(); return -1; }
         int rc = eng->run_tdt_decode(t_enc, quant_mode, steps_per_batch, out_tok, out_frm, out_dur, out_conf, max_out, out_ms_dec);
-        if (rc < 0 && !eng->gpu_error.empty()) g_last_err = eng->gpu_error;
+        if (rc < 0 && !eng->gpu_error.empty()) { g_last_err = eng->gpu_error; eng->drop_call_buffers(); }
         return rc;
     }
 }
@@ -1463,22 +1488,25 @@ void tf_pk_debug_encode(
 {
     @autoreleasepool {
         auto* eng = (ParakeetEngine*)handle;
+        eng->gpu_error.clear();
         int t_mel = 0, t_enc = 0;
         eng->encode_mel_and_encoder(audio, n_samples, t_mel, t_enc, max_layer, 0, nullptr);
+        if (!eng->gpu_error.empty()) { g_last_err = eng->gpu_error; eng->drop_call_buffers(); return; }
         if (out_t_mel) *out_t_mel = t_mel;
         if (out_t_enc) *out_t_enc = t_enc;
         if (out_mel || out_enc) {
-            id<MTLCommandBuffer> cb = [eng->ctx.queue commandBuffer];
-            id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
             id<MTLBuffer> tmp_mel = nil, tmp_enc = nil;
             size_t mel_bytes = (size_t)t_mel * 128 * sizeof(float);
             size_t enc_bytes = (size_t)t_enc * 1024 * sizeof(float);
+            if (out_mel) tmp_mel = [eng->ctx.device newBufferWithLength:mel_bytes options:MTLResourceStorageModeShared];
+            if (out_enc) tmp_enc = [eng->ctx.device newBufferWithLength:enc_bytes options:MTLResourceStorageModeShared];
+            if ((out_mel && !tmp_mel) || (out_enc && !tmp_enc)) { g_last_err = "No memory for the stages of Parakeet"; return; }
+            id<MTLCommandBuffer> cb = [eng->ctx.queue commandBuffer];
+            id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
             if (out_mel) {
-                tmp_mel = [eng->ctx.device newBufferWithLength:mel_bytes options:MTLResourceStorageModeShared];
                 [bl copyFromBuffer:eng->b_mel_norm sourceOffset:0 toBuffer:tmp_mel destinationOffset:0 size:mel_bytes];
             }
             if (out_enc) {
-                tmp_enc = [eng->ctx.device newBufferWithLength:enc_bytes options:MTLResourceStorageModeShared];
                 [bl copyFromBuffer:eng->b_res sourceOffset:0 toBuffer:tmp_enc destinationOffset:0 size:enc_bytes];
             }
             [bl endEncoding];

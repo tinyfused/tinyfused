@@ -1,4 +1,4 @@
-// E242: fwd2_wat.js with a GROUP-MAJOR transposed layout for every GEMM input (Hᵀ, ctxᵀ, Gᵀ): row m = 5g + r of a
+// fwd2_wat.js with a GROUP-MAJOR transposed layout for every GEMM input (Hᵀ, ctxᵀ, Gᵀ): row m = 5g + r of a
 // SPDX-License-Identifier: MIT
 // K-wide input lives at base + g·K·20 + (k·5 + r)·4, so a panel pass reads 20 contiguous bytes per k whatever S is
 // (fwd2: stride Sp·4). Every output element keeps its summation order → outputs must be bitwise = fwd2.
@@ -205,5 +205,5 @@ ${LN}
   (if (i32.eq (local.get $t) (i32.const 4)) (then (call $ln (local.get $job) (local.get $ctr)) (return))))
 )`;
 }
-// E243: parts reused by fwd4_wat.js (exporting them does not change forwardWat's output)
+// parts reused by fwd4_wat.js (exporting them does not change forwardWat's output)
 export { gemm, LN, HSUM, EXP4, EXPZ, GELU4 };

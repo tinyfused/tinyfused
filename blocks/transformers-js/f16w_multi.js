@@ -1,8 +1,8 @@
-// f16w_multi.js — lossless f16 weight files for Whisper tiny MULTILINGUAL (onnx-community/whisper-tiny), E471 / E472.
+// f16w_multi.js — lossless f16 weight files for Whisper tiny MULTILINGUAL (onnx-community/whisper-tiny).
 // SPDX-License-Identifier: MIT
-// E471: every fp32 weight is exact in f16 (0 / 37,760,640 values change); the *_fp16.onnx files hold f16(fp32) except
+// every fp32 weight is exact in f16 (0 / 37,760,640 values change); the *_fp16.onnx files hold f16(fp32) except
 // 100 values where the fp32 weight is ±2^-24 (f16 0x0001 / 0x8001) and the converter stored ±2^-23 (0x0002 / 0x8002),
-// as in tiny.en (E191). PATCH lists those positions; applying it makes every decoded value equal to the fp32 file's.
+// as in tiny.en. PATCH lists those positions; applying it makes every decoded value equal to the fp32 file's.
 // Constants (q scale, LN eps) come from CONSTS (same graph names and values as tiny.en: 64^-0.5, f32(1e-5)); a missing
 // name throws inside the loader and the loader falls back to the fp32 files with weightsInfo.fallback set.
 // Weights: openai/whisper-tiny (OpenAI), Apache-2.0 per its model card; ONNX export onnx-community/whisper-tiny.
@@ -10,7 +10,7 @@ import { F16, f16Lut as lut } from './onnx_tap.js';
 import { loadEncoderWeights } from './enc_gpu.js';
 import { loadDecoderWeights } from './dec_gpu.js';
 export const MODEL = 'onnx-community/whisper-tiny';
-export const REV = 'ff4177021cc41f7db950912b73ea4fdf7d01d8e7';   // read from the HF API 2026-11-22 22:4x (E471)
+export const REV = 'ff4177021cc41f7db950912b73ea4fdf7d01d8e7';   // read from the HF API 2026-11-22 22:4x
 export const FILES = { enc: { f16: 'onnx/encoder_model_fp16.onnx', bytes: 16519192, f32: 'onnx/encoder_model.onnx' },
   dec: { f16: 'onnx/decoder_model_fp16.onnx', bytes: 59370049, f32: 'onnx/decoder_model.onnx' } };
 const EPS = Math.fround(1e-5);

@@ -111,6 +111,17 @@ struct DecRows {
 static inline void free_dev(void*& p) { if (p) { cudaFree(p); p = nullptr; } }
 static inline void free_pin(void*& p) { if (p) { cudaFreeHost(p); p = nullptr; } }
 
+// Allocations that belong together. After the first failure the others are not tried, and their pointers stay null.
+struct Room {
+    cudaError_t err = cudaSuccess;
+    void card(void*& p, size_t bytes)   { if (err == cudaSuccess && (err = cudaMalloc(&p, bytes)) != cudaSuccess) p = nullptr; }
+    void pinned(void*& p, size_t bytes) { if (err == cudaSuccess && (err = cudaMallocHost(&p, bytes)) != cudaSuccess) p = nullptr; }
+    bool made(const char* what) const {
+        if (err != cudaSuccess) g_last_error = std::string("No memory for ") + what + ": " + cudaGetErrorString(err);
+        return err == cudaSuccess;
+    }
+};
+
 struct MoonshineCudaEngine {
     tfcuda::Context ctx;
     tfcuda::DeviceWeights weights;
@@ -254,49 +265,58 @@ struct MoonshineCudaEngine {
         warmed_graphs.clear();
     }
 
-    void ensure_audio(size_t samples) {
-        if (samples <= cap_samples) return;
+    bool ensure_audio(size_t samples) {
+        if (samples <= cap_samples) return true;
         clear_encoder_graphs();
         free_dev(d_audio);
         cap_samples = std::max((size_t)480000, (samples + 32767) / 32768 * 32768);
-        cudaMalloc(&d_audio, cap_samples * 4);
+        Room room;
+        room.card(d_audio, cap_samples * 4);
+        if (!d_audio) cap_samples = 0;
+        return room.made("the sound");
     }
 
-    void ensure_encoder_buffers(int L1, int L2, int T_enc) {
-        if (L1 > cap_L1 || L2 > cap_L2 || T_enc > cap_T) {
-            clear_encoder_graphs();
+    bool ensure_encoder_buffers(int L1, int L2, int T_enc) {
+        const auto drop = [&] {
             free_dev(d_c1_out); free_dev(d_gn_f16); free_dev(d_im2col);
             free_dev(d_c2_f32); free_dev(d_c2_f16); free_dev(d_enc_x);
             free_dev(d_enc_h16); free_dev(d_enc_qkv);
             free_dev(d_enc_Q); free_dev(d_enc_K); free_dev(d_enc_V);
             free_dev(d_enc_ctx16); free_dev(d_enc_mlp32); free_dev(d_enc_mlp16); free_dev(d_enc_out_f32);
+        };
+        Room room;
+        if (L1 > cap_L1 || L2 > cap_L2 || T_enc > cap_T) {
+            clear_encoder_graphs();
+            drop();
 
             cap_L1 = std::max(cap_L1, std::max(8192, ((L1 + 511) / 512) * 512));
             cap_L2 = std::max(cap_L2, std::max(2816, ((L2 + 255) / 256) * 256));
             cap_T  = std::max(cap_T,  std::max(1536, ((T_enc + 255) / 256) * 256));
 
-            cudaMalloc(&d_c1_out,      (size_t)cap_L1 * D * 4);
-            cudaMalloc(&d_gn_f16,      (size_t)cap_L1 * D * 2);
+            room.card(d_c1_out,      (size_t)cap_L1 * D * 4);
+            room.card(d_gn_f16,      (size_t)cap_L1 * D * 2);
             size_t im_el = std::max({ (size_t)cap_L1 * 128 * 2, (size_t)cap_L2 * 7 * D, (size_t)cap_T * 6 * D });
-            cudaMalloc(&d_im2col,      im_el * 2);
-            cudaMalloc(&d_c2_f32,      (size_t)cap_L2 * 2 * D * 4);
-            cudaMalloc(&d_c2_f16,      (size_t)cap_L2 * 2 * D * 2);
-            cudaMalloc(&d_enc_x,       (size_t)cap_T * D * 4);
-            cudaMalloc(&d_enc_h16,     (size_t)cap_T * D * 2);
-            cudaMalloc(&d_enc_qkv,     (size_t)cap_T * 3 * D * 4);
-            cudaMalloc(&d_enc_Q,       (size_t)n_heads * cap_T * 64 * 2);
-            cudaMalloc(&d_enc_K,       (size_t)n_heads * cap_T * 64 * 2);
-            cudaMalloc(&d_enc_V,       (size_t)n_heads * cap_T * 64 * 2);
-            cudaMalloc(&d_enc_ctx16,   (size_t)cap_T * D * 2);
-            cudaMalloc(&d_enc_mlp32,   (size_t)cap_T * I * 4);
-            cudaMalloc(&d_enc_mlp16,   (size_t)cap_T * I * 2);
-            cudaMalloc(&d_enc_out_f32, (size_t)cap_T * D * 4);
+            room.card(d_im2col,      im_el * 2);
+            room.card(d_c2_f32,      (size_t)cap_L2 * 2 * D * 4);
+            room.card(d_c2_f16,      (size_t)cap_L2 * 2 * D * 2);
+            room.card(d_enc_x,       (size_t)cap_T * D * 4);
+            room.card(d_enc_h16,     (size_t)cap_T * D * 2);
+            room.card(d_enc_qkv,     (size_t)cap_T * 3 * D * 4);
+            room.card(d_enc_Q,       (size_t)n_heads * cap_T * 64 * 2);
+            room.card(d_enc_K,       (size_t)n_heads * cap_T * 64 * 2);
+            room.card(d_enc_V,       (size_t)n_heads * cap_T * 64 * 2);
+            room.card(d_enc_ctx16,   (size_t)cap_T * D * 2);
+            room.card(d_enc_mlp32,   (size_t)cap_T * I * 4);
+            room.card(d_enc_mlp16,   (size_t)cap_T * I * 2);
+            room.card(d_enc_out_f32, (size_t)cap_T * D * 4);
+            if (room.err != cudaSuccess) { drop(); cap_L1 = cap_L2 = cap_T = 0; }
         }
+        return room.made("the encoder");
     }
 
     // The cross-attention's keys and values of one clip
-    void ensure_cross_buffers(int T_enc) {
-        if (T_enc <= cap_cross) return;
+    bool ensure_cross_buffers(int T_enc) {
+        if (T_enc <= cap_cross) return true;
         clear_dec_graphs(); // d_cross_K / d_cross_V pointers are about to change!
         for (void*& p : d_cross_K) free_dev(p);
         for (void*& p : d_cross_V) free_dev(p);
@@ -304,10 +324,17 @@ struct MoonshineCudaEngine {
         d_cross_K.assign(n_dec, nullptr);
         d_cross_V.assign(n_dec, nullptr);
         const size_t ckv_bytes = (size_t)n_heads * cap_cross * head_dim * 2;
+        Room room;
         for (int l = 0; l < n_dec; ++l) {
-            cudaMalloc(&d_cross_K[l], ckv_bytes);
-            cudaMalloc(&d_cross_V[l], ckv_bytes);
+            room.card(d_cross_K[l], ckv_bytes);
+            room.card(d_cross_V[l], ckv_bytes);
         }
+        if (room.err != cudaSuccess) {
+            for (void*& p : d_cross_K) free_dev(p);
+            for (void*& p : d_cross_V) free_dev(p);
+            cap_cross = 0;
+        }
+        return room.made("the cross-attention");
     }
 
     bool init(const char* ms_cuh_in, const char* tfw_path_in) {
@@ -460,25 +487,26 @@ struct MoonshineCudaEngine {
         }
 
         // Static decoder buffers
-        cudaMalloc(&d_gn_pd,          kMaxClips * 256 * 4);
-        cudaMalloc(&d_gn_pd2,         kMaxClips * 256 * 4);
-        cudaMalloc(&d_gn_stats,       kMaxClips * 2 * 4);
-        cudaMalloc(&d_dec_state,      sizeof(MsDecState));
-        cudaMalloc(&d_dec_out_tok,    (size_t)kMaxCacheLen * 4);
-        cudaMalloc(&d_dec_x,          (size_t)D * 4);
-        cudaMalloc(&d_dec_qkv,        (size_t)3 * D * 4);
-        cudaMalloc(&d_dec_ctx,        (size_t)D * 4);
-        cudaMalloc(&d_dec_mlp,        (size_t)I * 4);
-        cudaMalloc(&d_dec_xattn_part, (size_t)n_heads * kXAttnSplit * 66 * 4);
-        cudaMalloc(&d_dec_logits,     (size_t)vocab_size * 4);
-        cudaMalloc(&d_dummy,          256);
+        Room room;
+        room.card(d_gn_pd,          kMaxClips * 256 * 4);
+        room.card(d_gn_pd2,         kMaxClips * 256 * 4);
+        room.card(d_gn_stats,       kMaxClips * 2 * 4);
+        room.card(d_dec_state,      sizeof(MsDecState));
+        room.card(d_dec_out_tok,    (size_t)kMaxCacheLen * 4);
+        room.card(d_dec_x,          (size_t)D * 4);
+        room.card(d_dec_qkv,        (size_t)3 * D * 4);
+        room.card(d_dec_ctx,        (size_t)D * 4);
+        room.card(d_dec_mlp,        (size_t)I * 4);
+        room.card(d_dec_xattn_part, (size_t)n_heads * kXAttnSplit * 66 * 4);
+        room.card(d_dec_logits,     (size_t)vocab_size * 4);
+        room.card(d_dummy,          256);
 
         d_self_K.resize(n_dec, nullptr);
         d_self_V.resize(n_dec, nullptr);
         size_t skv_bytes = (size_t)n_heads * kMaxCacheLen * head_dim * 4;
         for (int l = 0; l < n_dec; ++l) {
-            cudaMalloc(&d_self_K[l], skv_bytes);
-            cudaMalloc(&d_self_V[l], skv_bytes);
+            room.card(d_self_K[l], skv_bytes);
+            room.card(d_self_V[l], skv_bytes);
         }
 
         const size_t arrival_bytes = ((size_t)kMaxBeams * n_heads + 1) * 4;
@@ -489,14 +517,12 @@ struct MoonshineCudaEngine {
             return false;
         }
 
-        cudaMallocHost(&h_state_pin, sizeof(MsDecState));
-        cudaMallocHost(&h_tok_pin,   (size_t)kMaxCacheLen * 4);
+        room.pinned(h_state_pin, sizeof(MsDecState));
+        room.pinned(h_tok_pin,   (size_t)kMaxCacheLen * 4);
+        if (!room.made("the decoder")) return false;
 
         // Pre-allocate audio buffers up to ~30s so decoder CUDA Graphs never invalidate!
-        ensure_audio(480000);
-        ensure_encoder_buffers(8192, 2816, 1536);
-        ensure_cross_buffers(1536);
-        return true;
+        return ensure_audio(480000) && ensure_encoder_buffers(8192, 2816, 1536) && ensure_cross_buffers(1536);
     }
 
     void ensure_bf12_packed() {
@@ -684,30 +710,42 @@ struct MoonshineCudaEngine {
         }
     }
 
-    void ensure_beam_buffers() {
-        if (d_beam_x) return;
+    void free_beam_buffers() {
+        free_dev(d_beam_x); free_dev(d_beam_qkv); free_dev(d_beam_ctx); free_dev(d_beam_mlp);
+        free_dev(d_beam_part); free_dev(d_beam_logits); free_dev(d_beam_tokens);
+        free_dev(d_beam_slots); free_dev(d_beam_lp); free_dev(d_beam_top);
+        for (void*& p : d_beam_K) free_dev(p);
+        for (void*& p : d_beam_V) free_dev(p);
+        free_pin(h_beam_tokens); free_pin(h_beam_slots); free_pin(h_beam_lp); free_pin(h_beam_top);
+    }
+
+    bool ensure_beam_buffers() {
+        if (d_beam_x) return true;
+        Room room;
         const size_t R = kMaxBeams;
-        cudaMalloc(&d_beam_x,      R * D * 4);
-        cudaMalloc(&d_beam_qkv,    R * 3 * D * 4);
-        cudaMalloc(&d_beam_ctx,    R * D * 4);
-        cudaMalloc(&d_beam_mlp,    R * I * 4);
-        cudaMalloc(&d_beam_part,   R * n_heads * kXAttnSplit * 66 * 4);
-        cudaMalloc(&d_beam_logits, R * vocab_size * 4);
-        cudaMalloc(&d_beam_tokens, R * 4);
-        cudaMalloc(&d_beam_slots,  R * kMaxCacheLen * 4);
-        cudaMalloc(&d_beam_lp,     R * kMaxKeep * 4);
-        cudaMalloc(&d_beam_top,    R * kMaxKeep * 4);
+        room.card(d_beam_x,      R * D * 4);
+        room.card(d_beam_qkv,    R * 3 * D * 4);
+        room.card(d_beam_ctx,    R * D * 4);
+        room.card(d_beam_mlp,    R * I * 4);
+        room.card(d_beam_part,   R * n_heads * kXAttnSplit * 66 * 4);
+        room.card(d_beam_logits, R * vocab_size * 4);
+        room.card(d_beam_tokens, R * 4);
+        room.card(d_beam_slots,  R * kMaxCacheLen * 4);
+        room.card(d_beam_lp,     R * kMaxKeep * 4);
+        room.card(d_beam_top,    R * kMaxKeep * 4);
         const size_t kv_bytes = R * n_heads * kMaxCacheLen * head_dim * 4;
         d_beam_K.assign(n_dec, nullptr);
         d_beam_V.assign(n_dec, nullptr);
         for (int l = 0; l < n_dec; ++l) {
-            cudaMalloc(&d_beam_K[l], kv_bytes);
-            cudaMalloc(&d_beam_V[l], kv_bytes);
+            room.card(d_beam_K[l], kv_bytes);
+            room.card(d_beam_V[l], kv_bytes);
         }
-        cudaMallocHost(&h_beam_tokens, R * 4);
-        cudaMallocHost(&h_beam_slots,  R * kMaxCacheLen * 4);
-        cudaMallocHost(&h_beam_lp,     R * kMaxKeep * 4);
-        cudaMallocHost(&h_beam_top,    R * kMaxKeep * 4);
+        room.pinned(h_beam_tokens, R * 4);
+        room.pinned(h_beam_slots,  R * kMaxCacheLen * 4);
+        room.pinned(h_beam_lp,     R * kMaxKeep * 4);
+        room.pinned(h_beam_top,    R * kMaxKeep * 4);
+        if (room.err != cudaSuccess) free_beam_buffers();
+        return room.made("the beams");
     }
 
     // One beam step on `rows` rows: upload the step (state, tokens, slot table), embed,
@@ -770,7 +808,7 @@ struct MoonshineCudaEngine {
         last_formats = 0;
         const int T_enc = run_encoder(audio, n_samples, false, out_ms_enc);
         if (T_enc < 0) return -1;
-        ensure_beam_buffers();
+        if (!ensure_beam_buffers()) return -1;
 
         const int rows = beams, keep = search.keep(), cap = max_new_tokens;
         MsDecState* st = static_cast<MsDecState*>(h_state_pin);
@@ -874,9 +912,7 @@ struct MoonshineCudaEngine {
         const Frames f = frames(n_samples);
         if (f.T < 1) { g_last_error = "Audio too short for conv stem"; return -1; }
 
-        ensure_audio((size_t)n_eff);
-        ensure_encoder_buffers(f.L1, f.L2, f.T);
-        ensure_cross_buffers(f.T);
+        if (!ensure_audio((size_t)n_eff) || !ensure_encoder_buffers(f.L1, f.L2, f.T) || !ensure_cross_buffers(f.T)) return -1;
         cudaMemcpyAsync(d_audio, audio, (size_t)n_samples * 4, cudaMemcpyHostToDevice, ctx.stream);
         if (n_eff > n_samples) {
             cudaMemsetAsync((uint8_t*)d_audio + (size_t)n_samples * 4, 0, (size_t)(n_eff - n_samples) * 4, ctx.stream);
@@ -1223,8 +1259,7 @@ struct MoonshineCudaEngine {
         // A layer of Tiny's encoder touches 16 KB per frame. An L2 that is large for the number of cores belongs to slow memory: there a group fits.
         const bool large_l2 = ctx.l2_bytes / std::max(ctx.sm_count, 1) >= (512 << 10);
         const int together = std::min(clips, std::max(1, (large_l2 ? ctx.l2_bytes / (16 << 10) : kEncodeFrames) / f.T));
-        ensure_audio(samples);
-        ensure_encoder_buffers(together * f.L1, together * f.L2, together * f.T);
+        if (!ensure_audio(samples) || !ensure_encoder_buffers(together * f.L1, together * f.L2, together * f.T)) return -1;
         if (on_card && (failed("wait for the caller", cudaEventRecord(ev_caller, span.stream)) ||
                         failed("wait for the caller", cudaStreamWaitEvent(ctx.stream, ev_caller, 0)))) return -1;
         if (failed("audio copy", cudaMemcpyAsync(d_audio, (const void*)audio, samples * 4,
@@ -1449,18 +1484,13 @@ struct MoonshineCudaEngine {
         for (void*& p : d_self_K) free_dev(p);
         for (void*& p : d_self_V) free_dev(p);
         free_dev(d_dec_picks); free_dev(d_dec_arrivals);
-        free_dev(d_beam_x); free_dev(d_beam_qkv); free_dev(d_beam_ctx); free_dev(d_beam_mlp);
-        free_dev(d_beam_part); free_dev(d_beam_logits); free_dev(d_beam_tokens);
-        free_dev(d_beam_slots); free_dev(d_beam_lp); free_dev(d_beam_top);
-        for (void*& p : d_beam_K) free_dev(p);
-        for (void*& p : d_beam_V) free_dev(p);
         for (void** p : { &d_clips_tiles, &d_clips, &d_clips_x, &d_clips_qkv, &d_clips_ctx, &d_clips_mlp, &d_clips_part, &d_clips_arrivals, &d_clips_best, &d_clips_tokens })
             free_dev(*p);
         for (auto* of : { &d_clips_K, &d_clips_V, &d_clips_cross_K, &d_clips_cross_V }) for (void*& p : *of) free_dev(p);
         free_pin(h_clips); free_pin(h_clips_tokens);
         if (ev_caller) cudaEventDestroy(ev_caller);
         free_pin(h_state_pin); free_pin(h_tok_pin);
-        free_pin(h_beam_tokens); free_pin(h_beam_slots); free_pin(h_beam_lp); free_pin(h_beam_top);
+        free_beam_buffers();
         tfcuda::free_tfw_raw(weights);
         tfcuda::destroy_context(ctx);
     }

@@ -14,13 +14,14 @@ import weakref
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext, suppress
-from functools import cache, wraps
+from functools import cache, partial, wraps
 from itertools import islice
 from typing import Any, NamedTuple
 
 import numpy as np  # type: ignore[import-not-found]
 from tinyfused_runtime import _photo_shared as _shared
 from tinyfused_runtime import _release_trial
+from tinyfused_runtime._dropin_shared import none_if_full
 from tinyfused_runtime._photo_files import AHEAD, ahead, load_all
 from tinyfused_runtime._photo_plan import (
     LARGEST,
@@ -588,7 +589,8 @@ class _Call:
         pipe, card, quiet = self._pipe, self._card, opens_quietly([image])
         image = loaded(image, timeout)
         same = quiet or self._is_the_same()
-        pixels = _pixels(self._plan, pipe.image_processor, [image], card, self._dtype) if same else None
+        make = partial(_pixels, self._plan, pipe.image_processor, [image], card, self._dtype)
+        pixels = none_if_full(make) if same else None
         _count(card, "original" if pixels is None else "card", 1)
         if pixels is None:
             with _original():
@@ -597,7 +599,7 @@ class _Call:
                 )["pixel_values"]
             pixels = pixels.to(pipe.device)
         if early and same:
-            self._begin(pixels)
+            none_if_full(partial(self._begin, pixels))  # the model is asked again, and then has the original
         return pixels
 
     def _single(self, live: _Call, image: Any, timeout: Any) -> Any:
@@ -1179,10 +1181,15 @@ class _Batches:
                 _shared.seed_dataloader_rng(torch)
                 seeded = True
             live._early, live._after = not forward, after
-            inputs = live.batch(
-                self._images[at : at + self._size], coming, before, None if self._size == 1 else self._collate
-            )
-            yield from live.results(live.forward(inputs, **forward), self._size, after)
+            outputs = none_if_full(partial(self._outputs, live, self._images[at : at + self._size], coming))
+            if outputs is None:
+                yield from self._fallback_rest(pipe, at, seeded)
+                return
+            yield from live.results(outputs, self._size, after)
+
+    def _outputs(self, live: _Call, images: list[Any], coming: Any) -> Any:
+        before, forward, _ = self._params
+        return live.forward(live.batch(images, coming, before, None if self._size == 1 else self._collate), **forward)
 
 
 def run_single(original: Callable[..., Any]) -> Callable[..., Any]:

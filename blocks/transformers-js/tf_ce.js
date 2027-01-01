@@ -1,4 +1,4 @@
-// tf_ce.js — cross-encoder/ms-marco-MiniLM-L6-v2 for @tinyfused/transformers (dev, run 151): a drop-in
+// tf_ce.js — cross-encoder/ms-marco-MiniLM-L6-v2 for @tinyfused/transformers: a drop-in
 // `AutoModelForSequenceClassification` with transformers.js 4.3.2's interface, as the Xenova card uses it:
 //   const tokenizer = await AutoTokenizer.from_pretrained(id);
 //   const model = await AutoModelForSequenceClassification.from_pretrained(id, { device: 'webgpu', dtype: 'fp32' });
@@ -10,8 +10,8 @@
 // Accelerated: id 'cross-encoder/ms-marco-MiniLM-L6-v2' or 'Xenova/ms-marco-MiniLM-L-6-v2', device 'webgpu', dtype
 // fp32 | auto | unset, revision unset | 'main' | the pinned one, no model_file_name / subfolder → tinyfused's WGSL
 // cross-encoder (msm.js, gated config f32Only: the original's own fp32 weights from cross-encoder/ms-marco-MiniLM-L6-v2
-// onnx/model.onnx, f32 math; E798 gates on SQuAD v2 + ArguAna, Equivalence pt 3 at 0.62–0.63× the original's own
-// spread; E800 bitwise to the value-matched loader). Needs shader-f16 + subgroups on the adapter (else → original).
+// onnx/model.onnx, f32 math; gates on SQuAD v2 + ArguAna, Equivalence pt 3 at 0.62–0.63× the original's own
+// spread; bitwise to the value-matched loader). Needs shader-f16 + subgroups on the adapter (else → original).
 //   model(inputs) with input_ids [B, S] (1 ≤ B ≤ 64, S ≤ 512), right-padded attention_mask (absent = all ones),
 //   token_type_ids (absent = all zeros, as BERT's default) → { logits } [B, 1] float32 (the original's Tensor class).
 // Everything else → the original model, loaded lazily on the first call that needs it. `model.tinyfused` says what ran
@@ -33,7 +33,7 @@ export class AutoModelForSequenceClassification {
     const { tinyfused, opts } = tfOptions(options);
     const reasons = optionReasons(id, opts, tinyfused, { models: CE_MODELS, dtypes: OK_DTYPES });
     let ce = null, config = null;
-    if (!reasons.length) reasons.push(...await loadGuards(T, opts)); // E1012: before any weight request
+    if (!reasons.length) reasons.push(...await loadGuards(T, opts)); // before any weight request
     if (!reasons.length) {
       try {
         // in parallel; when one side fails, the GPU model the other built is released (its device with it)
@@ -54,7 +54,7 @@ export class AutoModelForSequenceClassification {
 function makeModel(id, opts, ce, config, tinyfused) {
   const original = lazyOriginal(() => T.AutoModelForSequenceClassification.from_pretrained(id, opts));
   const getOriginal = original.get;
-  const status = acceleratedStatus({ adapter: ce.adapterInfo, attention: ce.attPath /* E811: 'mat' on NVIDIA, 'v3s' elsewhere */, weights: 'cross-encoder/ms-marco-MiniLM-L6-v2 onnx/model.onnx (fp32)', calls: { accelerated: 0, original: 0 }, fallbacks: [] });
+  const status = acceleratedStatus({ adapter: ce.adapterInfo, attention: ce.attPath /* 'mat' on NVIDIA, 'v3s' elsewhere */, weights: 'cross-encoder/ms-marco-MiniLM-L6-v2 onnx/model.onnx (fp32)', calls: { accelerated: 0, original: 0 }, fallbacks: [] });
   watchDeviceLost(ce.device, status);
   function why(inputs) {
     const { input_ids: I, attention_mask: A, token_type_ids: TT, ...rest } = inputs || {};

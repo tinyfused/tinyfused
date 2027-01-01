@@ -13,7 +13,7 @@ from collections.abc import Callable
 from functools import cache, wraps
 from typing import Any
 
-from tinyfused_runtime import parse_env
+from tinyfused_runtime._block import _dispatch_config
 from tinyfused_runtime._native_hooks import ACE15_MODULE
 
 from .. import _dropin
@@ -82,7 +82,7 @@ def _report(reason: str, *, expected: bool = False) -> None:
     would be lost. ``expected`` marks a machine or an MLX release that was never
     tested. That is worth a warning only if the user asked for this engine.
     """
-    if parse_env().quiet:
+    if _dispatch_config().quiet:
         return
     quietly = expected and not _dropin._INTENTS.get("acestep").named
     _logger.log(

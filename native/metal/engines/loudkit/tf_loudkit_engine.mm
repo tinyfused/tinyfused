@@ -552,7 +552,7 @@ struct LoudkitEngine {
         if (quant_mode != 1 || bf12_disabled || bf12_pool.ready) return true;
         bool ok = tfmetal::pack_bf12_pool(
             ctx, pso_pack_bf12, weights.buf, bf12_specs, tfmetal::Bf12Policy::Rounded, bf12_pool);
-        if (!ok) g_last_error = "BF12 weights could not be packed";
+        if (!ok) g_last_error = "No memory for the BF12 weights";
         for (size_t i = 0; ok && i < bf12_specs.size(); ++i) {
             ok = bf12_pool.mats[i].valid;
             if (ok) continue;
@@ -566,14 +566,16 @@ struct LoudkitEngine {
         return false;
     }
 
-    void ensure_t3_buffers() {
-        if (b_t3_x) return;
+    // These three are false, with the reason in err, when one of the buffers could not be made.
+    bool ensure_t3_buffers(std::string& err) {
+        if (b_t3_x) return true;
         id<MTLDevice> dev = ctx.device;
+        tfmetal::Room room;
         auto mkP = [&](size_t bytes) {
-            return [dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModePrivate];
+            return room.kept([dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModePrivate]);
         };
         auto mkS = [&](size_t bytes) {
-            return [dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModeShared];
+            return room.kept([dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModeShared]);
         };
         const int D = cfg.t3_hidden;
         const int I = cfg.t3_inter_pad;
@@ -611,17 +613,19 @@ struct LoudkitEngine {
         b_perc_v   = mkS((size_t)256 * D * 4);
         b_perc_ctx = mkS((size_t)48 * D * 4); // a tile of lk_conv reads whole tiles of rows
         b_perc_out = mkS((size_t)32 * D * 4);
+        return room.has_room(err);
     }
 
-    void ensure_flow_buffers(int t_mel) {
-        if (t_mel <= cap_t_mel) return;
+    bool ensure_flow_buffers(int t_mel, std::string& err) {
+        if (t_mel <= cap_t_mel) return true;
         cap_t_mel = std::max(1024, ((t_mel + 127) / 128) * 128);
         id<MTLDevice> dev = ctx.device;
+        tfmetal::Room room;
         auto mkP = [&](size_t bytes) {
-            return [dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModePrivate];
+            return room.kept([dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModePrivate]);
         };
         auto mkS = [&](size_t bytes) {
-            return [dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModeShared];
+            return room.kept([dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModeShared]);
         };
         const size_t T = (size_t)cap_t_mel + 32; // tiles read whole blocks of rows
         b_flow_toks     = mkS((T / 2 + 16) * sizeof(int32_t));
@@ -646,17 +650,30 @@ struct LoudkitEngine {
         b_est_qkv16     = mkP(T * 1536 * 2);
         b_est_ctx16     = mkP(T * 512 * 2);
         b_est_ff16      = mkP(T * 1024 * 2);
+        if (room.has_room(err)) return true;
+        drop_flow_buffers();
+        return false;
     }
 
-    void ensure_voc_buffers(int frames) {
-        if (frames <= cap_voc_frames) return;
+    // The next call makes them again.
+    void drop_flow_buffers() {
+        cap_t_mel = 0;
+        tfmetal::Room::drop({&b_flow_toks, &b_flow_enc_a, &b_flow_enc_b, &b_flow_enc_c, &b_flow_pos, &b_flow_P, &b_flow_qkv,
+                             &b_flow_ff, &b_flow_mu, &b_flow_cond, &b_flow_spk, &b_flow_x, &b_flow_v_cond, &b_flow_v_uncond,
+                             &b_est_tproj, &b_est_in16, &b_est_x, &b_est_skip, &b_est_h16, &b_est_qkv16, &b_est_ctx16,
+                             &b_est_ff16});
+    }
+
+    bool ensure_voc_buffers(int frames, std::string& err) {
+        if (frames <= cap_voc_frames) return true;
         cap_voc_frames = std::max(512, ((frames + 63) / 64) * 64);
         id<MTLDevice> dev = ctx.device;
+        tfmetal::Room room;
         auto mkP = [&](size_t bytes) {
-            return [dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModePrivate];
+            return room.kept([dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModePrivate]);
         };
         auto mkS = [&](size_t bytes) {
-            return [dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModeShared];
+            return room.kept([dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModeShared]);
         };
         const size_t T = (size_t)cap_voc_frames;
         const size_t N_wav = T * 480;
@@ -682,6 +699,17 @@ struct LoudkitEngine {
         b_voc_post    = mkP((N_stft + kVocZeroRows) * 20 * 4);
         b_voc_iframes = mkP(N_stft * 16 * 4);
         b_voc_wav     = mkS(N_wav * 4);
+        if (room.has_room(err)) return true;
+        drop_voc_buffers();
+        return false;
+    }
+
+    // The next call makes them again.
+    void drop_voc_buffers() {
+        cap_voc_frames = 0;
+        tfmetal::Room::drop({&b_voc_mel, &b_voc_f0, &b_voc_fbase, &b_voc_phase, &b_voc_source, &b_voc_stft, &b_voc_x,
+                             &b_voc_tap, &b_voc_points, &b_voc_rb_cur, &b_voc_rb_acc, &b_voc_post, &b_voc_iframes, &b_voc_wav,
+                             &b_voc_act[0], &b_voc_act[1]});
     }
 
     // ------------------------------------------------------------------
@@ -1048,7 +1076,7 @@ struct LoudkitEngine {
         float* all_logits_out = nullptr,
         int speech_start_out_offset = 0)
     {
-        ensure_t3_buffers();
+        if (!ensure_t3_buffers(err)) return false;
         const int D = cfg.t3_hidden;
         const int I = cfg.t3_inter_pad;
         const int qkv_d = (cfg.t3_n_heads + 2 * cfg.t3_n_kv_heads) * cfg.t3_head_dim;
@@ -1067,6 +1095,16 @@ struct LoudkitEngine {
         if (S >= kT3MaxSeq) {
             err = "T3 prefill sequence length exceeds kT3MaxSeq (1024)";
             return false;
+        }
+        // A shared temp buffer for [n_rows, speech_vocab] f32 logits
+        id<MTLBuffer> b_tf_logits = nil;
+        if (return_all_speech_logits && all_logits_out) {
+            b_tf_logits = [ctx.device newBufferWithLength:(size_t)(S - speech_start_out_offset) * cfg.t3_speech_vocab * 4
+                                                  options:MTLResourceStorageModeShared];
+            if (!b_tf_logits) {
+                err = "No memory for the logits of every speech token";
+                return false;
+            }
         }
 
         const uint8_t* wbytes = (const uint8_t*)weights.ptr;
@@ -1214,9 +1252,6 @@ struct LoudkitEngine {
             [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)n_rows, 1, 1)
                 threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
 
-            // Use a shared temp buffer for [n_rows, speech_vocab] f32 logits
-            id<MTLBuffer> b_tf_logits = [ctx.device newBufferWithLength:(size_t)n_rows * cfg.t3_speech_vocab * 4
-                                                                options:MTLResourceStorageModeShared];
             encode_gemm_f16(enc, pso_gemm_f16_32x64_f32_nb, tfmetal::M4_EPI_FLOAT,
                             b_t3_h16, 0, weights.buf, t3_speech_head.f16, b_t3_dummy, 0,
                             b_tf_logits, 0, n_rows, cfg.t3_speech_vocab, D, 32, 64);
@@ -2231,7 +2266,12 @@ void* tf_lk_create(
 
         const char* disable_bf12 = std::getenv("TF_METAL_DISABLE_BF12");
         eng->bf12_disabled = disable_bf12 && disable_bf12[0] == '1';
-        eng->ensure_t3_buffers();
+        if (!eng->ensure_t3_buffers(g_last_error)) {
+            tfmetal::unmap_weights(eng->weights);
+            tfmetal::destroy_context(eng->ctx);
+            delete eng;
+            return nullptr;
+        }
         return (void*)eng;
     }
 }
@@ -2584,6 +2624,14 @@ int tf_lk_t3_teacher_forced(
             // Compute RMSNorm to f32 into a shared buffer + concat speech_emb[forced[2*j]] -> head2 GEMM!
             id<MTLBuffer> b_states = [eng->ctx.device newBufferWithLength:(size_t)n_states * D * 4
                                                                   options:MTLResourceStorageModeShared];
+            id<MTLBuffer> b_cat16 = [eng->ctx.device newBufferWithLength:(size_t)n_first * (2 * D) * 2
+                                                                 options:MTLResourceStorageModeShared];
+            id<MTLBuffer> b_odd_out = [eng->ctx.device newBufferWithLength:(size_t)n_first * V * 4
+                                                                   options:MTLResourceStorageModeShared];
+            if (!b_states || !b_cat16 || !b_odd_out) {
+                g_last_error = "No memory for the logits of the second head";
+                return 0;
+            }
             id<MTLCommandBuffer> cb = [eng->t3_queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
             LkRmsNormParams np { n_states, D, eng->t3_rms_eps, 1 };
@@ -2599,10 +2647,6 @@ int tf_lk_t3_teacher_forced(
             tfmetal::wait_until_done(cb);
             if (tfmetal::cb_failed(cb, err)) { g_last_error = err; return 0; }
 
-            id<MTLBuffer> b_cat16 = [eng->ctx.device newBufferWithLength:(size_t)n_first * (2 * D) * 2
-                                                                 options:MTLResourceStorageModeShared];
-            id<MTLBuffer> b_odd_out = [eng->ctx.device newBufferWithLength:(size_t)n_first * V * 4
-                                                                   options:MTLResourceStorageModeShared];
             const float* st_p = (const float*)b_states.contents;
             const uint16_t* se_p = (const uint16_t*)((const uint8_t*)eng->weights.ptr + eng->t3_speech_emb);
             uint16_t* cat_p = (uint16_t*)b_cat16.contents;
@@ -2671,7 +2715,7 @@ int tf_lk_flow_decode(
             g_last_error = "Invalid prompt_frames / n_query bounds for T_mel";
             return 0;
         }
-        eng->ensure_flow_buffers(T_mel);
+        if (!eng->ensure_flow_buffers(T_mel, g_last_error)) return 0;
         auto t0 = std::chrono::steady_clock::now();
 
         // 1. Copy row_tokens, transpose cond_mel [80, T_mel] -> [T_mel, 80], compute L2-normed spks [80]
@@ -2847,7 +2891,7 @@ int tf_lk_flow_decode(
                 sent_cbs.pop_back();
                 tfmetal::wait_until_done(prev);
                 std::string err;
-                if (tfmetal::cb_chain_failed(prev, sent_cbs, err)) { g_last_error = err; return 0; }
+                if (tfmetal::cb_chain_failed(prev, sent_cbs, err)) { eng->drop_flow_buffers(); g_last_error = err; return 0; }
                 eng->precompute_est_time_projections(t_cur, slot);
             }
 
@@ -2882,6 +2926,7 @@ int tf_lk_flow_decode(
         tfmetal::wait_until_done(final_cb);
         std::string err;
         if (tfmetal::cb_chain_failed(final_cb, sent_cbs, err)) {
+            eng->drop_flow_buffers();
             g_last_error = err;
             return 0;
         }
@@ -2943,7 +2988,7 @@ int tf_lk_vocode(
         const int kept = std::min(n_frames, T);
         const int N_wav = T * 480;
         const int N_stft = N_wav / 4 + 1;
-        eng->ensure_voc_buffers(T);
+        if (!eng->ensure_voc_buffers(T, g_last_error)) return 0;
 
         // 1. Transpose & zero-pad mel [80, n_frames] -> b_voc_mel [T + kVocZeroRows, 80]
         float* mel_tm = (float*)((char*)eng->b_voc_mel.contents + LoudkitEngine::kVocMelStart);
@@ -3088,6 +3133,7 @@ int tf_lk_vocode(
         tfmetal::wait_until_done(cb);
         std::string err;
         if (tfmetal::cb_chain_failed(cb, sent_cbs, err)) {
+            eng->drop_voc_buffers();
             g_last_error = err;
             return 0;
         }

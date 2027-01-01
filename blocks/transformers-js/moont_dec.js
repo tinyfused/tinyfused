@@ -1,8 +1,8 @@
-// tinyfused Moonshine decoder on WebGPU, M streams per step, PARAMETERISED by dims D (build #5, E437; from
-// moon-dev-r1/moon_dec.js E368–E383).
+// tinyfused Moonshine decoder on WebGPU, M streams per step, PARAMETERISED by dims D (build #5, from
+// moon-dev-r1/moon_dec.js –).
 // SPDX-License-Identifier: MIT
 // D = { H, NH, HD, ROT, FF, L, V, KC, theta } (KC = K chunk staged in shared memory, must divide H and FF; base 208, tiny 144).
-// With BASE_DEC_DIMS every generated kernel and host plan equals moon-dev-r1's (checked by output hashes, E437).
+// With BASE_DEC_DIMS every generated kernel and host plan equals moon-dev-r1's (checked by output hashes).
 // One step = embed gather → L × [LN+QKV GEMM, RoPE + KV-cache write + causal self-attention, dense+resid, LN+cross-q,
 // cross-attention over each stream's own encoder frames, cross-dense+resid, LN+up GEMM+bias+SwiGLU, down+bias+resid]
 // → final LN + tied logits → argmax. Positions in a storage buffer (pos[m], bumped by argmax). Token history ids[pos][m].
@@ -64,7 +64,7 @@ ${ms.map((m) => `  red[li] = a${m}; workgroupBarrier();
 }`;
 }
 
-// subgroup small-M GEMM (E370 / E371 / E372): subgroup s owns col4 = wg.x · nsg + s; lanes split K, subgroupAdd.
+// subgroup small-M GEMM: subgroup s owns col4 = wg.x · nsg + s; lanes split K, subgroupAdd.
 export function smallGemmSG({ D, M, K, N, TY = 'f16', ln = false, epi = 'plain', eps = 1e-5, SGS = 32, xg = false, fold = false }) {
   const KC = D.KC; if (M > 16) throw new Error('M ≤ 16'); if (K % KC) throw new Error('K % KC');
   fold = fold && xg && ln;
@@ -105,7 +105,7 @@ ${ms.map((m) => `      a${m} = fma(vec4f(xs[${m * XC}u + kk]), w, a${m});`).join
 ${ms.map((m) => `  { let v = ${fold ? `(subgroupAdd(a${m}) - vec4f(mr[${m}].x) * Cs[min(col4, N4 - 1u)]) * mr[${m}].y` : `subgroupAdd(a${m})`}; if (lane == 0u && live) { ${write(m)} } }`).join('\n')}
 }`;
 }
-// E377 vectorised-k subgroup GEMM (gemmK 'sgv'): lane owns k4 = lane + 32 i; W packed per col4 k-contiguous. Dims-free.
+// vectorised-k subgroup GEMM (gemmK 'sgv'): lane owns k4 = lane + 32 i; W packed per col4 k-contiguous. Dims-free.
 export function smallGemmV({ M, K, N, TY = 'f16', ln = false, epi = 'plain', eps = 1e-5 }) {
   const N4 = N / 4, K4 = K / 4, ms = [...Array(M).keys()], fold = ln, write = writeEpi(epi);
   if (K % 4) throw new Error('K % 4');
@@ -210,7 +210,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
 ${softTail}
 ${pvTail(D, `kb + ${H}u + j * ${CKVN}u + d`)}
 }`; };
-// E373 layout 'f16t': per (layer, stream, head) Kᵀ [HD][TM] then (after all K) V [TM][HD], f16.
+// layout 'f16t': per (layer, stream, head) Kᵀ [HD][TM] then (after all K) V [TM][HD], f16.
 const ckvRepack = (D, M, TM) => { const { H, NH, HD, L } = D, CKVN = L * 2 * H; return /* wgsl */ `
 enable f16;
 @group(0) @binding(0) var<storage, read> S: array<f32>;
@@ -241,8 +241,8 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
 ${softTail}
 ${pvTail(D, `vb + j * ${HD}u + d`)}
 }`; };
-// E374 layout 'dense': cross K / V written by the GEMM epilogue as f16: Kᵀ [l][h][d][RC], V [l][h][RC][d]; rows m + P.a.
-// E880: CS = storage type of the dense cache ('f16' = rc; 'f32' = CT 'dense32')
+// layout 'dense': cross K / V written by the GEMM epilogue as f16: Kᵀ [l][h][d][RC], V [l][h][RC][d]; rows m + P.a.
+// CS = storage type of the dense cache ('f16' = rc; 'f32' = CT 'dense32')
 const ckvEpiDense = (D, RC, CS = 'f16') => { const { H, NH, HD, L } = D; return `let l = n / ${2 * H}u; let w = n % ${2 * H}u; let h = (w % ${H}u) / ${HD}u; let d = w % ${HD}u; let mr = m + P.a;
       if (w < ${H}u) { Out[((l * ${NH}u + h) * ${HD}u + d) * ${RC}u + mr] = ${CS}(v); } else { Out[${L * NH * HD * RC}u + ((l * ${NH}u + h) * ${RC}u + mr) * ${HD}u + d] = ${CS}(v); }`; };
 const crossAttnD = (D, RC, TMAX, l, CS = 'f16') => { const { H, NH, HD, L } = D, SCALE = scaleOf(D); return /* wgsl */ `
@@ -302,7 +302,7 @@ ${ms.map((m) => `  lr[li] = d${m}; workgroupBarrier();
   if (part == 0u) { lg[${m}u * ${V}u + tok] = lr[li] + lr[li + 1u] + lr[li + 2u] + lr[li + 3u]; }
   workgroupBarrier();`).join('\n')}
 }`; };
-// E383: TPT tokens per thread, PT lanes per token (interleaved chunks), subgroupShuffleXor sums.
+// TPT tokens per thread, PT lanes per token (interleaved chunks), subgroupShuffleXor sums.
 const logitsG = (D, M, eps, ET, TPT, PT) => { const ms = [...Array(M).keys()], ts = [...Array(TPT).keys()], G = 256 / PT, TW = G * TPT, H4 = D.H / 4, KI = H4 / PT, V = D.V;
   if (H4 % PT || V % TW) throw new Error('logitsG shape'); return /* wgsl */ `
 enable f16;
@@ -359,7 +359,7 @@ export function createDecoder(dev, WD, { dims = BASE_DEC_DIMS, M, ML, TM, TY = '
   const U = GPUBufferUsage, mk = (size) => dev.createBuffer({ size: Math.max(16, Math.ceil(size / 16) * 16), usage: U.STORAGE | U.COPY_DST | U.COPY_SRC });
   const up = (arr) => { const b = mk(arr.byteLength); dev.queue.writeBuffer(b, 0, arr); return b; };
   const wUp = (f32) => up(TY === 'f16' ? new Float16Array(f32) : f32);
-  /* E882: as moont_enc.js — strip `enable f16;` when the device lacks shader-f16 (all-f32 configs only) */
+  /* as moont_enc.js — strip `enable f16;` when the device lacks shader-f16 (all-f32 configs only) */
   const noF16 = !dev.features.has('shader-f16'), src = (c) => noF16 ? c.replace(/enable f16;\n/g, '') : c;
   const pipes = new Map(), pipe = (code) => { if (!pipes.has(code)) pipes.set(code, dev.createComputePipeline({ layout: 'auto', compute: { module: dev.createShaderModule({ code: src(code) }), entryPoint: 'main' } })); return pipes.get(code); };
   const bg = (pl, ents) => bindGroup(dev, 'Moonshine', { layout: pl.getBindGroupLayout(0), entries: ents.map(([binding, buffer]) => ({ binding, resource: { buffer } })) });

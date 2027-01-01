@@ -1,4 +1,4 @@
-// tf_rerank.js — mxbai-rerank-xsmall-v1 for @tinyfused/transformers (dev, run 148): a drop-in
+// tf_rerank.js — mxbai-rerank-xsmall-v1 for @tinyfused/transformers: a drop-in
 // `AutoModelForSequenceClassification` with transformers.js 4.3.2's interface, as the model card uses it:
 //   const tokenizer = await AutoTokenizer.from_pretrained(id);
 //   const model = await AutoModelForSequenceClassification.from_pretrained(id, { device: 'webgpu', dtype: 'fp32' });
@@ -9,8 +9,8 @@
 //
 // Accelerated: id 'mixedbread-ai/mxbai-rerank-xsmall-v1', device 'webgpu', dtype fp32 | auto | unset, revision unset |
 // 'main' | the pinned one, no model_file_name / subfolder → tinyfused's WGSL cross-encoder (mxbai.js, gated config
-// f32s17: f16-exact weights, f32 math, f32 position band; E778 gates, E779 5.25x on the M1). U16X storage where the
-// adapter lacks shader-f16 (E780).
+// f32s17: f16-exact weights, f32 math, f32 position band; gates, 5.25x on the M1). U16X storage where the
+// adapter lacks shader-f16.
 //   model(inputs) / model.forward(inputs) with input_ids [B, S] (1 ≤ B ≤ 64, S ≤ 512), right-padded attention_mask
 //   (absent = all ones) → { logits } [B, 1] float32 (the original's Tensor class). token_type_ids are accepted and
 //   unused (DeBERTa-v2 here has type_vocab_size 0, as in the ONNX graph).
@@ -24,7 +24,7 @@ import { patchTokenizer } from './tf_tok.js';
 
 export const RERANK_MODELS = { [MODEL.id]: { rev: MODEL.rev } };
 
-/* E785: AutoTokenizer.from_pretrained(<this id>) → the original tokenizer with an exact memoised fast path for its call
+/* AutoTokenizer.from_pretrained(<this id>) → the original tokenizer with an exact memoised fast path for its call
    (bitwise on 15 706 gate calls); other ids / options → the original untouched. tok.tinyfused reports fast / original. */
 export class AutoTokenizer {
   static async from_pretrained(id, options = {}) {
@@ -37,9 +37,9 @@ export class AutoTokenizer {
   }
 }
 const OK_DTYPES = [undefined, 'fp32', 'auto'];
-/* E791: checkExact false — the pinned file's f16 exactness (inexact 0) was checked by E769b / E790 / E791; skipping the
+/* checkExact false — the pinned file's f16 exactness (inexact 0) was checked by skipping the
    per-load count is bitwise-neutral and saves ≈ 69 ms of createReranker on the M1 (0.735×). */
-/* E792b KEEP: gpuConv true (f32 → f16 on the GPU, pipeline compiled async; bitwise per E792): cold first scores
+/* KEEP: gpuConv true (f32 → f16 on the GPU, pipeline compiled async; bitwise per): cold first scores
    648.6 → 550.3 ms median on fresh pages (0.848×, M1). */
 const GATED = { gemm32: true, pos32: true, pos32s: true, attRs: 17, checkExact: false, gpuConv: true };
 
@@ -49,7 +49,7 @@ export class AutoModelForSequenceClassification {
     const { tinyfused, opts } = tfOptions(options);
     const reasons = optionReasons(id, opts, tinyfused, { models: RERANK_MODELS, dtypes: OK_DTYPES });
     let rr = null, config = null;
-    if (!reasons.length) reasons.push(...await loadGuards(T, opts)); // E1012: before any weight request
+    if (!reasons.length) reasons.push(...await loadGuards(T, opts)); // before any weight request
     if (!reasons.length) {
       try {
         const [u8, cfg] = await Promise.all([fetchModel(fetch, opts.progress_callback ? (n, t) => { try { opts.progress_callback({ status: 'progress', name: id, file: MODEL.file, loaded: n, total: t, progress: t ? 100 * n / t : 0 }); } catch (_) {} } : undefined),

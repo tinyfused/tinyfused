@@ -1,4 +1,4 @@
-// Debug helper (MIT, run 273): find intermediate value names in an ONNX graph and add them as graph outputs.
+// Debug helper (MIT): find intermediate value names in an ONNX graph and add them as graph outputs.
 // SPDX-License-Identifier: MIT
 function varint(u8, p) { let r = 0, s = 0, b; do { b = u8[p.i++]; r += (b & 0x7f) * 2 ** s; s += 7; } while (b & 0x80); return r; }
 function encVarint(n) { const o = []; do { let b = n % 128; n = Math.floor(n / 128); if (n) b |= 0x80; o.push(b); } while (n); return o; }

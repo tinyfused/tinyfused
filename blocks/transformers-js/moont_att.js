@@ -1,4 +1,4 @@
-// Moonshine encoder attention as GEMMs (E363), PARAMETERISED by dims D = { H, NH, HD, ROT } (build #5, E435).
+// Moonshine encoder attention as GEMMs, PARAMETERISED by dims D = { H, NH, HD, ROT } (build #5).
 // With base dims (416, 8, 52, 32) the generated WGSL must equal moon-dev-r1/moon_att.js bit for bit in its outputs.
 // S = (RoPE(Q)·s) · RoPE(K)ᵀ per head, row softmax in place, O = P · V. Uniform {T, Tp (T up to 64), KPv (T up to 8), x}.
 // Buffers: QKV [T][3H]; KT [NH][HDP][Tp] (HDP = HD up to 8; rows HD..HDP-1 stay zero); Vp [NH][Tp][64] (HD ≤ 64);

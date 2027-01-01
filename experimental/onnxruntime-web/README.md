@@ -13,19 +13,12 @@ The package contains no model weights. Measure latency and memory with your own 
 
 ## Install and use
 
-Use Node.js 24.19 or 26 to build the adapter. Run these commands in the package directory.
-
-```sh
-npm ci
-npm pack
-```
-
-In your application, install the resulting archive alongside ORT.
+Install the adapter alongside ORT.
 Use version 1.31.1 for most models or 1.22.0 for regression forests.
 For ViT or FLAN-T5, install the [matching core package](DETAILS.md#core-package) too.
 
 ```sh
-npm install --save-exact /path/to/tinyfused-onnxruntime-web-*.tgz onnxruntime-web@1.31.1
+npm install --save-exact @tinyfused/onnxruntime-web onnxruntime-web@1.31.1
 ```
 
 Choose the import from the table below. Use

@@ -1,6 +1,6 @@
-// @tinyfused/transformers 0.7 (run 186): the release contract's `.tinyfused = { path, reason }` on every model /
+// @tinyfused/transformers the release contract's `.tinyfused = { path, reason }` on every model /
 // SPDX-License-Identifier: MIT
-// pipeline object, accelerated or not (E943 audit: ≤ 0.6 had only { accelerated, reasons }). Additive: every field
+// pipeline object, accelerated or not (audit: ≤ 0.6 had only { accelerated, reasons }). Additive: every field
 // 0.6 had keeps its name and meaning. MIT.
 import { deviceEnd, lostReason } from './webgpu_core/gpu_work.mjs';
 export { lostReason };
@@ -18,7 +18,7 @@ export function fallbackStatus(reasons) {
   const named = r.length ? r : ['no reason recorded'];
   return { accelerated: false, path: ORIGINAL_PATH, reason: named.join('; '), reasons: named };
 }
-/* E1012 (run 275, audit 20261130-0928 pt 1): checks run BEFORE any tinyfused weight request. Our loaders fetch pinned
+/* (audit 20261130-0928 pt 1): checks run BEFORE any tinyfused weight request. Our loaders fetch pinned
    files from huggingface.co; when the user's options or env say "no remote" or "another host", we must not fetch:
    the call goes to the original, which honours them. A missing WebGPU adapter is also caught here, so a device that
    will fall back never downloads our weights. transformers.js 4.3.2 defaults: remoteHost 'https://huggingface.co/',
@@ -147,7 +147,7 @@ export function acceleratedStatus(extra) {
 
 export const short = (e) => String(e && e.message || e).slice(0, 200);
 
-/* rc.2 (E738): the path is reported once per entry-point call on the console (release contract). One format for every
+/* the path is reported once per entry-point call on the console (release contract). One format for every
    module: `tinyfused transformers: <what> <id>: accelerated … | original transformers.js (<reasons>)`. */
 export function announce(what, id, accelerated, reasons = [], kernels = 'WebGPU') {
   try { console.info(`tinyfused transformers: ${what} ${id ?? '(default model)'}: ${accelerated ? `accelerated (tinyfused ${kernels} kernels)` : 'original transformers.js'}${reasons.length ? ' (' + reasons.join('; ') + ')' : ''}`); } catch (_) {}

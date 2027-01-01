@@ -20,7 +20,7 @@ const sig = 'fn sig(x: f32) -> f32 { return 1.0 / (1.0 + exp(-clamp(x, -80.0, 80
 // for the output tile. Split-K over grid z: z = 1 → fused epilogue; z = S > 1 → raw partials to Pt [S][Mrows][N]
 // (Mrows = grid y · 64) and gemmReduce applies the epilogue. Dispatch (N/64, Mpad/64, S).
 // Epilogue: bias (+B[n]), act 'none' | 'relu' | 'swish', resid (Y = Y + alpha·v) or store (Y = v).
-// lim.<rows> = valid rows rounded up (see GpuEncoder.encode): the upper subgroup row of a 64-row tile skips its MMAs
+// lim.<rows> = valid rows rounded up (see GpuEncoder.encodePacked): the upper subgroup row of a 64-row tile skips its MMAs
 // when its 32 rows are all ≥ lim, and no row ≥ lim is written (bit-identical valid rows). Finer skipping inside the
 // MMA loop (per 8-row block) was tried and made the encoder ~36% slower on the M1, so it is not done.
 const epiCode = ({ bias, act, resid, alpha }, src) => {
@@ -108,7 +108,7 @@ ${store}  }
 // h16 = true (v0.3): X tile rounded to f16, f16 FMAs into f16 accumulators over each 32-k stage, then added into the
 // f32 accumulators. On the M1 in default Chrome plain-WGSL f16 FMA loops ran ≈ 1.9x faster than f32 ones; this GEMM
 // gains 1.15–1.2x (it becomes bound by workgroup-memory reads).
-// u16x (E842, for adapters without shader-f16, e.g. Chrome on Linux / NVIDIA): the same f16 weight bytes are bound as
+// u16x (for adapters without shader-f16, e.g. Chrome on Linux / NVIDIA): the same f16 weight bytes are bound as
 // array<vec2u> and widened with unpack2x16float (exact) into an f32 workgroup tile; h16 is forced off, no `enable f16`.
 // The FMAs, their order and the epilogue are those of h16 = false, so the result is meant to be bitwise that path's.
 export function gemmFallback({ K, N, bias = false, act = 'none', resid = false, alpha = 1, rows = 'x', h16 = false, u16x = false }) {
@@ -352,34 +352,9 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   o[(t * ${FI / 2}u + f) * 256u + c] = acc;
 }`;
 
-// conformer conv module middle: GLU over pointwise_conv1 output h [Mpad][2048], depthwise conv k 9 pad 4/4 with
-// BatchNorm folded (as in the ONNX file), swish. Frames t ≥ T count as zero (NeMo's pad mask). Dispatch (4, Mpad).
-export const convMid = /* wgsl */ `
-${DIMS}
-@group(0) @binding(0) var<storage, read> h: array<f32>;
-@group(0) @binding(1) var<storage, read> w: array<f32>;
-@group(0) @binding(2) var<storage, read> b: array<f32>;
-@group(0) @binding(3) var<storage, read_write> o: array<f32>;
-${sig}
-@compute @workgroup_size(256)
-fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  let c = wg.x * 256u + li; let t = wg.y;
-  let T = dims.w;
-  if (t >= T) { o[t * 1024u + c] = 0.0; return; }
-  var acc = b[c];
-  for (var k = 0u; k < 9u; k++) {
-    let ti = i32(t + k) - 4;
-    if (ti < 0 || ti >= i32(T)) { continue; }
-    let r = u32(ti) * 2048u;
-    acc += w[c * 9u + k] * (h[r + c] * sig(h[r + 1024u + c]));
-  }
-  o[t * 1024u + c] = acc * sig(acc);
-}`;
-
-// ---- v0.4 packed-rows variants: several utterances' frames back to back; seq[row] = (first row of its utterance, its
-// frame count), (0, 0) for padding rows. Sequence-local indices everywhere, so a row's arithmetic is the same as when
-// its utterance is encoded alone with the same GEMM split. v0.5: the split S follows the pack's row count (enc_gpu.js),
-// so a row equals 'alone' when both calls choose the same S (always for transcribeMany([x]) vs transcribe(x)).
+// Packed convolution applies GLU, depthwise convolution with folded batch
+// normalization and swish. Each row of seq gives the first row and length of
+// the utterance, or (0, 0) for padding, so filters never cross its boundary.
 export const convMidP = /* wgsl */ `
 @group(0) @binding(0) var<storage, read> h: array<f32>;
 @group(0) @binding(1) var<storage, read> w: array<f32>;
@@ -402,6 +377,10 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   }
   o[t * 1024u + c] = acc * sig(acc);
 }`;
+
+// Relative-position attention uses the precomputed position table centred at PT.
+// One workgroup handles one query and head. Each subgroup takes every fourth
+// key and each lane holds four dimensions of the head.
 export const attentionP = (MAXT, PT) => /* wgsl */ `
 enable subgroups;
 @group(0) @binding(0) var<storage, read> qkv: array<vec4f>;
@@ -410,7 +389,7 @@ enable subgroups;
 @group(0) @binding(3) var<storage, read> bv: array<vec4f>;
 @group(0) @binding(4) var<storage, read_write> o: array<vec4f>;
 @group(0) @binding(5) var<storage, read> seq: array<vec2u>;
-@group(0) @binding(10) var<uniform> ptu: vec4u;   // E685: ptu.x = rows' centre PT (bucketed table), was the constant ${PT}
+@group(0) @binding(10) var<uniform> ptu: vec4u;   // ptu.x = rows' centre PT (bucketed table), was the constant ${PT}
 var<workgroup> s: array<f32, ${MAXT}>;
 var<workgroup> red: array<f32, 128>;
 var<workgroup> part: array<vec4f, 128>;
@@ -451,19 +430,15 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   if (sg == 0u) { o[i * 256u + c4] = (part[lane] + part[32u + lane] + part[64u + lane] + part[96u + lane]) * inv; }
 }`;
 
-// E1043 (run 282, Safari lever): no-subgroups variant of attention / attentionP. Same workgroup shape (128); sg / lane
-// derived from local_invocation_index; the score s_j = Σ over the head's 32 vec4 lanes of dot(qu, k) + dot(qv, p) is
-// computed by ONE thread per key (sequential over c = 0..31) from q stashed in workgroup memory, instead of a subgroupAdd.
-// Softmax and the A·V half are unchanged. Not bitwise vs subgroupAdd (order differs) → transcript gate.
-// E1043c tried V = 8 (8 threads per key, coalesced rows, workgroup-memory sum): 1.0008x, REVERTED; the parameter stays
-// only so the e1043c page fails loudly if re-run.
+// Without subgroups, cache the query in shared memory and let one thread
+// sum each key's score. The new summation order may change rounding.
 export const toNoSG = (code, V = 1) => {
   let c = code.replace('enable subgroups;\n', '');
   c = c.replace(/,\s*@builtin\(subgroup_id\) sg: u32, @builtin\(subgroup_invocation_id\) lane: u32\) \{/, ') {\n  let sg = li / 32u; let lane = li % 32u;');
   c = c.replace('var<workgroup> red: array<f32, 128>;', 'var<workgroup> red: array<f32, 128>;\nvar<workgroup> qs: array<vec4f, 64>;');
   const re = /for \(var j = sg; j < T; j \+= 4u\) \{\s*let kk = qkv\[(.+?) \* 768u \+ 256u \+ c4\];\s*let pp = p\[(.+?) \* 256u \+ c4\];\s*let sc = subgroupAdd\(dot\(qu, kk\) \+ dot\(qv, pp\)\) \* scale;\s*if \(lane == 0u\) \{ s\[j\] = sc; \}\s*\}/;
   if (!re.test(c)) throw new Error('toNoSG: score loop not found');
-  if (V !== 1) throw new Error('toNoSG: only V 1 (E1043c V 8 REVERTED: no gain, 1.0008x)');
+  if (V !== 1) throw new Error('toNoSG requires one thread per key (V = 1)');
   c = c.replace(re, (_, kr, pr) => `if (sg == 0u) { qs[lane] = qu; } if (sg == 1u) { qs[32u + lane] = qv; }
   workgroupBarrier();
   for (var j = li; j < T; j += 128u) {
@@ -475,57 +450,3 @@ export const toNoSG = (code, V = 1) => {
   if (/subgroup/.test(c)) throw new Error('toNoSG: subgroup use left');
   return c;
 };
-
-// relative-position MHSA core (NeMo RelPositionMultiHeadAttention, full context):
-//   s_ij = ((q_i + u)·k_j + (q_i + v)·p_{i−j}) / sqrt(128), softmax over j < T, out_i = Σ_j a_ij v_j.
-// qkv [Mpad][3072] = q | k | v. v0.3: p = linear_pos(pos_emb) precomputed once per layer for PT = max frames (row
-// n ↔ relative position PT−1−n; the sinusoidal row of a position does not depend on T), so the row for i − j is
-// PT−1−i+j for every utterance length.
-// One workgroup (4 subgroups) per (i, head): subgroup s takes keys j ≡ s (mod 4), lane l holds dims 4l..4l+3.
-export const attention = (MAXT, PT) => /* wgsl */ `
-enable subgroups;
-${DIMS}
-@group(0) @binding(0) var<storage, read> qkv: array<vec4f>;
-@group(0) @binding(1) var<storage, read> p: array<vec4f>;
-@group(0) @binding(2) var<storage, read> bu: array<vec4f>;
-@group(0) @binding(3) var<storage, read> bv: array<vec4f>;
-@group(0) @binding(4) var<storage, read_write> o: array<vec4f>;
-@group(0) @binding(10) var<uniform> ptu: vec4u;   // E685: bucketed table centre (was the constant ${PT})
-var<workgroup> s: array<f32, ${MAXT}>;
-var<workgroup> red: array<f32, 128>;
-var<workgroup> part: array<vec4f, 128>;
-@compute @workgroup_size(128)
-fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32,
-        @builtin(subgroup_id) sg: u32, @builtin(subgroup_invocation_id) lane: u32) {
-  let i = wg.x; let hd = wg.y; let T = dims.w;
-  let c4 = hd * 32u + lane;
-  if (i >= T) { if (sg == 0u) { o[i * 256u + c4] = vec4f(0.0); } return; }
-  let q = qkv[i * 768u + c4];
-  let qu = q + bu[c4]; let qv = q + bv[c4];
-  let scale = 0.08838834764831845;
-  for (var j = sg; j < T; j += 4u) {
-    let kk = qkv[j * 768u + 256u + c4];
-    let pp = p[(ptu.x - 1u - i + j) * 256u + c4];
-    let sc = subgroupAdd(dot(qu, kk) + dot(qv, pp)) * scale;
-    if (lane == 0u) { s[j] = sc; }
-  }
-  workgroupBarrier();
-  var mx = -3.0e38;
-  for (var j = li; j < T; j += 128u) { mx = max(mx, s[j]); }
-  red[li] = mx;
-  workgroupBarrier();
-  for (var st = 64u; st > 0u; st >>= 1u) { if (li < st) { red[li] = max(red[li], red[li + st]); } workgroupBarrier(); }
-  let m = red[0];
-  workgroupBarrier();
-  var sm = 0.0;
-  for (var j = li; j < T; j += 128u) { let e = exp(s[j] - m); s[j] = e; sm += e; }
-  red[li] = sm;
-  workgroupBarrier();
-  for (var st = 64u; st > 0u; st >>= 1u) { if (li < st) { red[li] += red[li + st]; } workgroupBarrier(); }
-  let inv = 1.0 / red[0];
-  var acc = vec4f(0.0);
-  for (var j = sg; j < T; j += 4u) { acc += s[j] * qkv[j * 768u + 512u + c4]; }
-  part[sg * 32u + lane] = acc;
-  workgroupBarrier();
-  if (sg == 0u) { o[i * 256u + c4] = (part[lane] + part[32u + lane] + part[64u + lane] + part[96u + lane]) * inv; }
-}`;

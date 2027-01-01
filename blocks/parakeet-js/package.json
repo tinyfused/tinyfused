@@ -33,6 +33,7 @@
     "dec_kernels_b.js",
     "types/index.d.ts",
     "README.md",
+    "DETAILS.md",
     "LICENSE",
     "ATTRIBUTION.md",
     "CHANGES.upstream.md"

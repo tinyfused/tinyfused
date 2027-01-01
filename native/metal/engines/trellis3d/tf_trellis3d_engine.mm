@@ -55,6 +55,15 @@ struct Trellis3dMetalEngine {
     T3dCondition conditions[2];
     uint64_t calls = 0;
 
+    // After a call that failed, the next one makes its buffers again.
+    int failed() {
+        cap_m = cap_b = cap_ctx = 0;
+        for (auto& c : conditions) c = {};
+        mb.drop({ &b_in, &b_x, &b_x16, &b_tmp, &b_coords, &b_temb_f32, &b_temb, &b_mod, &b_ctx, &b_qkv, &b_q, &b_k, &b_v, &b_ao,
+                  &b_out });
+        return -1;
+    }
+
     // The slot of this condition. Its keys and values still have to be computed when `ready` is false.
     T3dCondition& condition(const float* ctx_img, int B, int S_ctx) {
         size_t rows = (size_t)B * S_ctx, bytes = rows * ctx_dim * 4;
@@ -71,7 +80,7 @@ struct Trellis3dMetalEngine {
             }
             if (cap_ctx < rows) { cap_ctx = rows; b_ctx = mb.alloc(rows * ctx_dim * 2); }
             c->B = B; c->S_ctx = S_ctx;
-            std::memcpy([c->f32 contents], ctx_img, bytes);
+            if (!mb.refused) std::memcpy([c->f32 contents], ctx_img, bytes);
         }
         c->used = ++calls;
         return *c;
@@ -104,6 +113,7 @@ struct Trellis3dMetalEngine {
             auto t0 = std::chrono::steady_clock::now();
             ensure_bufs(B, S);
             T3dCondition* cond = (has_xattn && ctx_img && S_ctx > 0) ? &condition(ctx_img, B, S_ctx) : nullptr;
+            if (!mb.has_room(g_last_error)) return failed();
             int M = B * S, D = d_model, H = num_heads, Dh = D / H;
             float sc = 1.0f / std::sqrt((float)Dh);
             int tpg = (D >= 512) ? 256 : 128;
@@ -293,7 +303,7 @@ struct Trellis3dMetalEngine {
                 [e setBytes:&bp length:sizeof(bp) atIndex:6];
                 mb.disp_threads_2d(p_bias_act_res, out_dim, M);
             }
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             if (cond) cond->ready = true;
             std::memcpy(out, [b_out contents], (size_t)M * out_dim * 4);
             if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

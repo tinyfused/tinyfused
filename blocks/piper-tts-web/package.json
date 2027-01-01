@@ -11,7 +11,7 @@
   "types": "./types/piper-tts-web.d.ts",
   "files": [
     "tf_piper.js", "piper_version.js", "gpu_work.mjs", "piper.js", "pk.js", "pk_enc.js", "pk_dp.js", "onnx_tap.js",
-    "types/piper-tts-web.d.ts", "README.md", "LICENSE", "THIRD_PARTY_LICENSES.md", "CHANGES.upstream.md"
+    "types/piper-tts-web.d.ts", "README.md", "DETAILS.md", "LICENSE", "THIRD_PARTY_LICENSES.md", "CHANGES.upstream.md"
   ],
   "peerDependencies": {
     "@mintplex-labs/piper-tts-web": "1.0.5",

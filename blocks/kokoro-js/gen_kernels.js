@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: MIT
 // rows OFF .. OFF+T−1; rows < OFF and ≥ OFF+T are zero (conv "same" padding). Buffer rows = OFF + Mp + OFF + 64,
 // Mp = ceil(T / 64) · 64. OFF ≥ max conv padding ((k−1)/2 · d ≤ 25).
-// Switches (run 8, E035): st = activation storage 'f32' | 'f16'; wt = conv weight storage 'f32' | 'f16';
+// Switches: st = activation storage 'f32' | 'f16'; wt = conv weight storage 'f32' | 'f16';
 // math = conv arithmetic 'f32' | 'h16' (f16 fma into f16 partials flushed to f32 every 32 k, as pk-gemm-r9 / kok-conv-r1).
 // Statistics, normalisation, Snake, bias and residual are always computed in f32.
 export const OFF = 32;
 export const rowsFor = (T) => OFF + Math.ceil(T / 64) * 64 + OFF + 192; // +192: Winograd pair rows read ≤ 2·Mpair + k
 const V = (t) => (t === 'f16' ? 'vec4<f16>' : 'vec4f');
 const needF16 = (...ts) => (ts.some((t) => t === 'f16' || t === 'h16') ? 'enable f16;\n' : '');
-// run 14 (E075): generator memo. With MEMO.on, each WGSL generator returns the SAME result object / string for the same
+// generator memo. With MEMO.on, each WGSL generator returns the SAME result object / string for the same
 // scalar arguments (no generator takes T), so pipelines (keyed by code) are unchanged → bitwise by construction.
 export const MEMO = { on: false, hits: 0, miss: 0, ms: 0 };
 export const memo = (f) => { const c = new Map(); return (...a) => { if (!MEMO.on) return f(...a);
@@ -91,10 +91,10 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 // Y[OFF + t, co] = bias[co] + Σ_tap Σ_c X[OFF − P + t + tap·d, c] · W[tap·Cin + c, co] (+ R[OFF + t, co]).
 // SX = input stride (output t reads X[t·SX + tap·D − P]); PX overrides the padding P (needed for even k).
 export const conv = memo(conv_);
-// run 15 (E081): TMH (64 default; 32 / 16 = same per-output fma order, fewer rows per WG) and mbase (row base from a
+// TMH (64 default; 32 / 16 = same per-output fma order, fewer rows per WG) and mbase (row base from a
 // uniform vec4u bound after Y / R: m0 = MB.x + wg.y · TMH) — for the tail tile of row-independent GEMMs.
 function conv_({ CIN, COUT, KS, D, residual, st = 'f32', wt = 'f32', math = 'f32', flush = 32, ost, SX = 1, PX, TMH = 64, mbase = false, TNW = 64 }) {
-  ost = ost || st; // run 15 (E092): TNW 32 (RN 4) for narrow outputs (conv_post 22 → 32 cols); same per-output fma order
+  ost = ost || st; // TNW 32 (RN 4) for narrow outputs (conv_post 22 → 32 cols); same per-output fma order
   const RM = 4, RN = TNW === 32 ? 4 : 8, BK = 32, ku = 4;
   if (![32, 64].includes(TNW)) throw new Error('conv TNW');
   if (![16, 32, 64].includes(TMH)) throw new Error('conv TMH');
@@ -150,7 +150,7 @@ ${inner}
   }
 ${out}}` };
 }
-// ---- Winograd (E037, d = 1): output pairs (2p, 2p+1); point GEMM M_i[p, co] = Σ_terms Σ_c V_term[p, c] · U_term[c, co],
+// ---- Winograd (d = 1): output pairs (2p, 2p+1); point GEMM M_i[p, co] = Σ_terms Σ_c V_term[p, c] · U_term[c, co],
 // V_term = Σ_j coef_j · X[OFF − P + 2p + off_j, c] (formed in f32, one convert), U_term packed [(term, cin), cout].
 // y0 = M0 + M1 + M2, y1 = M1 − M2 − M3 (combine pass, + bias + residual, f32).
 // Groups: F(2,3) at tap offset o → terms per point i: V0 = d0 − d2 / U g0; V1 = d1 + d2 / (g0+g1+g2)/2;
@@ -254,11 +254,11 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   Y[o1] = ${V(st)}(m1 - m2 - m3 + BIAS[q]${residual ? ' + vec4f(R[o1])' : ''});
 }`;
 }
-// ---- Winograd with in-kernel combine (E038, d = 1): one dispatch, the 4 points run in sequence per workgroup; the
+// ---- Winograd with in-kernel combine (d = 1): one dispatch, the 4 points run in sequence per workgroup; the
 // per-point partials hc (f16 for h16, f32 otherwise) flush every 32 k straight into y0 / y1 with the point's signs
 // (p0 → y0, p1 → y0 + y1, p2 → y0 − y1, p3 → −y1). y0 is stored after point 2, so two sets live only for points 1–2.
 // U = all points' terms concatenated (packWinoU(W, …, plan.flat())) → one weight binding.
-// Dilation D (E041): pair p ↦ t = 2D·⌊p / D⌋ + p mod D; inputs X[t − P + off·D], y0 → row t, y1 → row t + D.
+// Dilation D: pair p ↦ t = 2D·⌊p / D⌋ + p mod D; inputs X[t − P + off·D], y0 → row t, y1 → row t + D.
 export const winoFused = memo(winoFused_);
 function winoFused_({ CIN, COUT, KS, plan, residual, st = 'f16', wt = 'f16', math = 'h16', RN = 8, D = 1 }) {
   const TMH = 64, RM = 4, BK = 32, ku = 4, TNW = RN * 8;
@@ -351,7 +351,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 // iSTFT (n_fft 20, hop 5): S = conv_post output [rows, 64] f32 (ch 0..10 log-mag, 11..21 phase pre-sin);
 // CT[j] = Σ_f Σ_c re_c(f) B[c, j − 5f] + im_c(f) B[11 + c, j − 5f]; wave[i] = CT[i + t0] / ws (if ws > thr) · scale.
 export const istft = memo(istft_);
-function istft_(stride = 64) { // run 15 (E092): row stride of the conv_post output (64 default)
+function istft_(stride = 64) { // row stride of the conv_post output (64 default)
   return /* wgsl */ `
 struct P { T: u32, L: u32, t0: u32, a: u32, scale: f32, thr: f32, b: f32, c: f32 };
 @group(0) @binding(0) var<storage, read> S: array<f32>;

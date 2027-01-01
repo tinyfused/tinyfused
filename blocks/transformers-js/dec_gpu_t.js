@@ -1,9 +1,9 @@
 // tinyfused Whisper greedy decoder on WebGPU, TEMPLATED: D, F, NL read from the ONNX file (layer_norm.weight,
 // layers.0.fc1.bias, the /model/decoder/layers.N/fc1/MatMul nodes); H = D / 64; V and the prefix length by config.
-// Whisper family member 2+ (E478).
+// Whisper family member 2+.
 // SPDX-License-Identifier: MIT
 // = dec_gpu_cfg.js + dec_gpu.js's loader with 384 / 1536 / 4 / 6 from (D, F, NL, H). Kernels: dec_kernels_t.js
-// (identical WGSL at D 384 / H 6, E478 T0). Gate T1: tiny through this file reproduces the E475 text hashes.
+// (identical WGSL at D 384 / H 6, T0). Gate T1: tiny through this file reproduces the text hashes.
 import { bindGroup } from './webgpu_core/gpu_work.mjs';
 import { makeDecKernels, pick, pickPart } from './dec_kernels_t.js';
 import { gemmFallback } from './whisper_kernels.js';
@@ -54,7 +54,7 @@ export function loadDecoderWeightsT(buf) {
   return W;
 }
 
-// L3 (E484): int8 copy of the f16 embedding table for the exact logits screen. Packs q (4 per u32, byte j = element
+// L3: int8 copy of the f16 embedding table for the exact logits screen. Packs q (4 per u32, byte j = element
 // 4c + j) and per row (s_r, c_r) with c_r = max|E − s q| + 1e-4 · max|E| (see logitsScreen8). From the f16 values.
 export function packScreen8(E16, V, D) {
   const E8 = new Uint32Array(V * D / 4), RS = new Float32Array(2 * V);
@@ -119,7 +119,7 @@ export function createDecoderT(device, W, { NC = 16, w32 = false, e32 = false, g
     ln3: bg(P.ln, { 0: A.x, 1: l.g3, 2: l.b3n, 3: A.hn, 7: A.st }), f1: bg(P.f1, { 0: A.hn, 1: l.f1, 2: A.ff, 3: l.b1, 7: A.st }), f2: bg(P.f2, { 0: A.ff, 1: l.f2, 2: A.x, 3: l.b2, 7: A.st }),
     ...(fuseLN ? { qkvL: bg(P.qkvL, { 0: A.x, 1: l.qkv, 2: A.qkv, 3: l.bqkv, 4: l.g1, 5: l.b1n, 7: A.st }), cqL: bg(P.cqL, { 0: A.x, 1: l.cq, 2: A.cq, 3: l.bcq, 4: l.g2, 5: l.b2n, 7: A.st }),
       f1L: bg(P.f1L, { 0: A.x, 1: l.f1, 2: A.ff, 3: l.b1, 4: l.g3, 5: l.b3n, 7: A.st }) } : {}) });
-  if (fuseCC) {   // E489: cross combine fused into the cross out-projection (after G.layers exists)
+  if (fuseCC) {   // cross combine fused into the cross out-projection (after G.layers exists)
     P.coC = pipe(gemv({ K: D, N: D, bias: true, resid: true, w32, comb: NC }));
     B.layers.forEach((l, i) => { G.layers[i].coC = bg(P.coC, { 0: A.part, 1: l.co, 2: A.x, 3: l.bco, 7: A.st }); });
   }

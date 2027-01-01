@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np  # type: ignore[import-not-found]
 
 from tinyfused_runtime._hook_pipeline import run_guarded_native
+from tinyfused_runtime._model_watch import LoadedWeights
 from tinyfused_runtime._protocols import Cohere2HookModule
 
 
@@ -116,6 +117,7 @@ class LazyCohereAsrV2:
         self._tf_orig_args = orig_args
         self._tf_orig_kwargs = orig_kwargs
         self._tf_torch_fallback: Any = None
+        self._tf_loaded: Any = None
         # Report the placement stock would have, and replay every move on
         # the original when a fallback first builds it.
         self._tf_device, self._tf_dtype = stock_placement(torch, cfg_obj, orig_kwargs)
@@ -169,6 +171,7 @@ class LazyCohereAsrV2:
             )
             for name, args, kwargs in self._tf_moves:
                 getattr(m, name)(*args, **kwargs)
+            self._tf_loaded = LoadedWeights(m)
             self._tf_torch_fallback = m
         return self._tf_torch_fallback
 
@@ -188,6 +191,9 @@ class LazyCohereAsrV2:
             warn=live,
             engine="cohere2",
         )
+        return self._uncounted_generate(input_features, attention_mask, kwargs)
+
+    def _uncounted_generate(self, input_features: Any, attention_mask: Any, kwargs: dict[str, Any]) -> Any:
         fb = self._ensure_torch()
         if input_features is not None:
             input_features = input_features.to(fb.device, dtype=fb.dtype)
@@ -249,6 +255,9 @@ class LazyCohereAsrV2:
         cohere2 = mod._cohere2
         if not self._tf_active():
             return False
+        stock = self._tf_torch_fallback  # the program can reach it as a layer of this model
+        if stock is not None and not self._tf_loaded.same(stock):
+            return False
         if mod._dropin._BACKEND == "cuda" and not cohere2.supports_device(None, "cuda"):
             return False
         if not mod._generation_supported(self.config, self.generation_config, kwargs):
@@ -277,8 +286,10 @@ class LazyCohereAsrV2:
             return run_guarded_native(
                 lambda: self._stock_generate(input_features, attention_mask, kwargs),
                 prepare,
-                lambda limit: self._native_generate(
-                    input_features, attention_mask, kwargs, limit
+                lambda limit: self._tf_hook._dropin.or_original(
+                    self.tinyfused,
+                    lambda: self._native_generate(input_features, attention_mask, kwargs, limit),
+                    lambda: self._uncounted_generate(input_features, attention_mask, kwargs),
                 ),
             )
 

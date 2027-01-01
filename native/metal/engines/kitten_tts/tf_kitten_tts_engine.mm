@@ -35,15 +35,18 @@ public:
         const size_t given = size_t(rows) * inputs_ * sizeof(float), made = size_t(rows) * outputs_ * sizeof(float);
         id<MTLDevice> device = command.device;
         if (input_.length < given) {
-            input_ = [device newBufferWithLength:given options:MTLResourceStorageModePrivate];
-            output_ = [device newBufferWithLength:made options:MTLResourceStorageModePrivate];
+            id<MTLBuffer> input = [device newBufferWithLength:given options:MTLResourceStorageModePrivate];
+            id<MTLBuffer> output = [device newBufferWithLength:made options:MTLResourceStorageModePrivate];
+            if (!input || !output) throw std::runtime_error("No memory for a KittenTTS system operation");
+            input_ = input;
+            output_ = output;
         }
         if (!graph_) {
             graph_ = [MPSGraph new];
             source_ = [graph_ placeholderWithShape:@[@-1, @(inputs_)] dataType:MPSDataTypeFloat32 name:nil];
             result_ = build_(graph_, source_);
         }
-        if (!input_ || !output_ || !result_) throw std::runtime_error("Cannot prepare a KittenTTS system operation");
+        if (!result_) throw std::runtime_error("Cannot prepare a KittenTTS system operation");
         copy(command, values, {input_, 0}, given);
         auto* from = [[MPSGraphTensorData alloc] initWithMTLBuffer:input_ shape:@[@(rows), @(inputs_)]
                                                           dataType:MPSDataTypeFloat32];

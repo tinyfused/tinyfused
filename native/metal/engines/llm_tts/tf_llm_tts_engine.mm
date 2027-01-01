@@ -158,12 +158,20 @@ struct LlmTtsMetalEngine {
     id<MTLBuffer> b_cur_codes = nil, b_hist = nil, b_finished = nil, b_seen = nil;
     id<MTLBuffer> b_am_pv = nil, b_am_pi = nil, b_argmax = nil;
 
-    id<MTLBuffer> alloc_priv(size_t bytes) {
-        return [mb.ctx.device newBufferWithLength:std::max<size_t>(bytes, 256)
-                                          options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> alloc_priv(size_t bytes) { return mb.alloc_private(bytes); }
+
+    // After a call that failed, the next one makes its buffers again.
+    int failed() {
+        cap_B = cap_S = cap_steps = 0;
+        cap_log_rows = 0;
+        mb.drop({ &b_ids, &b_in_emb, &b_mask, &b_pos_ids, &b_pos_bias, &b_res, &b_xnorm, &b_last_h, &b_qkv, &b_attn, &b_mlp_in,
+                  &b_mlp_out, &b_kc, &b_vc, &b_logits_pad, &b_logits, &b_logits_f16, &b_cur_codes, &b_hist, &b_finished, &b_seen,
+                  &b_am_pv, &b_am_pi, &b_argmax });
+        return -1;
     }
 
-    void ensure_bufs(int B, int max_S, int max_new, size_t log_rows, bool need_seen = false) {
+    // false: no memory, see g_last_error.
+    bool ensure_bufs(int B, int max_S, int max_new, size_t log_rows, bool need_seen = false) {
         if (B > cap_B || max_S > cap_S || max_new > cap_steps) {
             int nB = std::max(B, cap_B);
             int nS = std::max(max_S, std::max(cap_S, 1));
@@ -203,6 +211,7 @@ struct LlmTtsMetalEngine {
         if (need_seen && (!b_seen || [b_seen length] < (NSUInteger)((size_t)cap_B * codec_vocab))) {
             b_seen = mb.alloc((size_t)cap_B * codec_vocab);
         }
+        return mb.has_room(g_last_error);
     }
 
     void linear_nt(id<MTLBuffer> A, NSUInteger w_off, id<MTLBuffer> C,
@@ -381,7 +390,7 @@ struct LlmTtsMetalEngine {
                        int* out_codes, float* out_first_logits, double* out_ms) {
         @autoreleasepool {
             auto t0 = std::chrono::steady_clock::now();
-            ensure_bufs(B, S_prompt + max_new_steps + 2, max_new_steps, (size_t)B * num_codebooks);
+            if (!ensure_bufs(B, S_prompt + max_new_steps + 2, max_new_steps, (size_t)B * num_codebooks)) return failed();
             int M_p = B * S_prompt;
             std::memcpy(b_ids.contents, prompt_ids, (size_t)M_p * 4);
             mb.begin_pass();
@@ -435,7 +444,7 @@ struct LlmTtsMetalEngine {
                     mb.disp_groups(p_cb_argmax, B * num_codebooks, 1, 1, 256);
                 }
             }
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             if (out_first_logits) std::memcpy(out_first_logits, b_logits.contents, (size_t)B * num_codebooks * codec_vocab * 4);
             std::memcpy(out_codes, b_hist.contents, (size_t)B * max_new_steps * num_codebooks * 4);
             if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -459,7 +468,7 @@ struct LlmTtsMetalEngine {
             }
             auto t0 = std::chrono::steady_clock::now();
             int M = B * S;
-            ensure_bufs(B, S, 1, (size_t)M);
+            if (!ensure_bufs(B, S, 1, (size_t)M)) return failed();
             if (embeds_in) {
                 std::memcpy(b_in_emb.contents, embeds_in, (size_t)M * d_model * (embeds_is_f16 ? 2 : 4));
             } else if (ids_in) {
@@ -522,7 +531,7 @@ struct LlmTtsMetalEngine {
                 [e setBytes:&sp length:sizeof(sp) atIndex:2];
                 mb.disp_threads_2d(p_slice_out, codec_vocab, M);
             }
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             if (out_is_f16) std::memcpy(out_logits, b_logits_f16.contents, (size_t)M * codec_vocab * 2);
             else std::memcpy(out_logits, b_logits.contents, (size_t)M * codec_vocab * 4);
             if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -542,7 +551,7 @@ struct LlmTtsMetalEngine {
         @autoreleasepool {
             auto t0 = std::chrono::steady_clock::now();
             bool need_seen = (rep_penalty != 1.0f);
-            ensure_bufs(B, S_prompt + max_new_steps + 2, max_new_steps, (size_t)B, need_seen);
+            if (!ensure_bufs(B, S_prompt + max_new_steps + 2, max_new_steps, (size_t)B, need_seen)) return failed();
             int M_p = B * S_prompt;
             if (embeds_in) {
                 std::memcpy(b_in_emb.contents, embeds_in, (size_t)M_p * d_model * (embeds_is_f16 ? 2 : 4));
@@ -673,7 +682,7 @@ struct LlmTtsMetalEngine {
                         }
                         emit_rules_and_argmax(step);
                     }
-                    if (!mb.finish_pass(g_last_error)) return -1;
+                    if (!mb.finish_pass(g_last_error)) return failed();
                     done_steps = c1;
                     if (eos_id >= 0) {
                         bool all_fin = true;
@@ -758,7 +767,7 @@ struct LlmTtsMetalEngine {
                         else mb.gemm_nt(b_xnorm, 0, W, codec_heads_w, b_logits_pad, 0, B, codec_vocab_pad, d_model, true);
                     }
                     emit_rules_and_argmax(step);
-                    if (!mb.finish_pass(g_last_error)) return -1;
+                    if (!mb.finish_pass(g_last_error)) return failed();
                     const float* lptr = static_cast<const float*>(l_buf.contents);
                     bool all_fin = (eos_id >= 0);
                     for (int b = 0; b < B; ++b) {
@@ -832,6 +841,7 @@ void* tf_llm_tts_create(const char* shader_path, const char* tfw_path) {
 
         auto& m = eng->mb;
         eng->b_zero_d = m.alloc((size_t)eng->d_model * 4);
+        if (!m.has_room(g_last_error)) { delete eng; return nullptr; }
         std::memset(eng->b_zero_d.contents, 0, (size_t)eng->d_model * 4);
 
         auto off_if = [&](int on, const std::string& k) { return on ? m.off(k) : m.off_opt(k); };

@@ -1,4 +1,4 @@
-// Florence-2-base BART text decoder step in WGSL (MIT, tinyfused lab, run 277, E1015 = build M3a).
+// Florence-2-base BART text decoder step in WGSL (MIT, tinyfused lab, = build M3a).
 // SPDX-License-Identifier: MIT
 // d 768, 12 heads × 64, 6 post-LN layers, FFN 3072 GELU(erf), LN eps 1e-5, learned positions offset 2,
 // layernorm_embedding, no embed scale. Batch 1, one token per step, self K / V cache, cross K / V precomputed.
@@ -29,7 +29,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   for (var st = 8u; st > 0u; st = st / 2u) { if (s < st) { red[li] += red[li + st]; } workgroupBarrier(); }
   if (s == 0u && row < p.N) { var v = red[li] + B[row]; if (p.act == 1u) { v = 0.5 * v * (1.0 + erf_(v * 0.70710678118654752)); } y[row] = v; }
 }`;
-// E1016: the same GEMV with W stored as f16 (f32 math)
+// the same GEMV with W stored as f16 (f32 math)
 const GEMV_H = 'enable f16;\n' + GEMV.replace('var<storage, read> W: array<vec4f>;', 'var<storage, read> W: array<vec4<f16>>;')
   .replace('dot(W[row * p.K4 + k], x[k])', 'dot(vec4f(W[row * p.K4 + k]), x[k])');
 // x = LN(x + o) * g + b, in place, one workgroup of 256 (768 = 3 × 256)
@@ -73,7 +73,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   o[h * 64u + li] = acc * inv;
 }`;
 
-// E1018: split-L attention for one query. ATTS: workgroup (chunk s, head h) over keys [s·ch, min(L, (s+1)·ch)):
+// split-L attention for one query. ATTS: workgroup (chunk s, head h) over keys [s·ch, min(L, (s+1)·ch)):
 // part[(h·S + s)·68 + {0: max, 1: sum, 2..65: unnormalised P·V}]. ATTC: per head, rescale by exp(m_s − M) and divide.
 const XS = 8;
 const ATTS = `
@@ -110,7 +110,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   o[h * 64u + li] = acc / l;
 }`;
 
-// E1019: GPU-resident greedy loop. State st (u32): [0] t = position of the current input token, [1] tok, [2] done,
+// GPU-resident greedy loop. State st (u32): [0] t = position of the current input token, [1] tok, [2] done,
 // [3] n = history length, [16 ..] history (decoder ids incl. the start token 2).
 const SH = 16;
 const EMB = `
@@ -165,7 +165,7 @@ fn main(@builtin(local_invocation_index) li: u32) {
   for (var s = 128u; s > 0u; s = s / 2u) { if (li < s && (rv[li + s] > rv[li] || (rv[li + s] == rv[li] && ri[li + s] < ri[li]))) { rv[li] = rv[li + s]; ri[li] = ri[li + s]; } workgroupBarrier(); }
   if (li == 0u && st[2] == 0u) {
     let n = st[3]; var t = ri[0]; if (n == 1u) { t = 0u; }
-    // E1035a: tjs ForcedEOS — at max_length − 1 (st[4] = max_length = 1 + max_new_tokens) the token is EOS (2)
+    // Transformers.js ForcedEOS — at max_length − 1 (st[4] = max_length = 1 + max_new_tokens) the token is EOS (2)
     if (st[4] != 0u && n + 1u >= st[4]) { t = 2u; }
     st[${SH}u + n] = t; st[3] = n + 1u; st[0] = st[0] + 1u; st[1] = t;
     if (t == 2u || n + 2u >= ${TMAX}u) { st[2] = 1u; }
@@ -216,12 +216,12 @@ export function buildDecoder(dev, M, opts) {
   const mk = (code) => dev.createComputePipeline({ layout: 'auto', compute: { module: dev.createShaderModule({ code }), entryPoint: 'main' } });
   const P = { gemv: mk(st === 'f16' ? GEMV_H : GEMV), ln: mk(LNR), att: mk(ATT) };
   if (xsplit) { P.atts = mk(ATTS); P.attc = mk(ATTC); }
-  const gpuLoop = !!(opts.embTable || opts.embGpu), NCH = Math.ceil(V / 256);   // E1119: embGpu = a ready f32 [V][D] GPU table
+  const gpuLoop = !!(opts.embTable || opts.embGpu), NCH = Math.ceil(V / 256);   // embGpu = a ready f32 [V][D] GPU table
   if (gpuLoop) { P.emb = mk(EMB); P.kvput = mk(KVPUT); P.attst = mk(ATT_ST); P.ngram = mk(NGRAM); P.am1 = mk(AM1(V)); P.am2 = mk(AM2(NCH, Tmax)); }
   const stBuf = gpuLoop ? buf(SH + Tmax) : null;
   const wbuf = (f32) => { if (st !== 'f16') return buf(f32.length, f32); const h = new Float16Array(f32.length); h.set(f32);
     const b = dev.createBuffer({ size: Math.ceil(h.byteLength / 16) * 16, usage: U.STORAGE | U.COPY_DST | (opts.debugW ? U.COPY_SRC : 0) }); dev.queue.writeBuffer(b, 0, h); return b; };
-  // E1116: with opts.prep (fl_prep.js makePrep) and f16 storage, weights whose records carry raw16 (parseOnnxRaw of the
+  // with opts.prep (fl_prep.js makePrep) and f16 storage, weights whose records carry raw16 (parseOnnxRaw of the
   // fp16 files) are built on the GPU from their file f16 bits — byte-identical to the JS loops below; the caller submits
   // the prep before the first use. Any record without raw16 → the JS path for that weight.
   const GP = opts.prep && st === 'f16' ? opts.prep : null;
@@ -300,7 +300,7 @@ export function buildDecoder(dev, M, opts) {
   const rb = dev.createBuffer({ size: V * 4, usage: U.MAP_READ | U.COPY_DST });
   const pos = posW.data;
   report.dispatches_per_token = 1 + nL * 11 + (finW ? 1 : 0) + 1;
-  // only: null = full step; else a Set of tags to encode (E1017 profile): ln, selfw (qkv + out GEMV), selfatt, kv (cache
+  // only: null = full step; else a Set of tags to encode (profile): ln, selfw (qkv + out GEMV), selfatt, kv (cache
   // copies), crossw (q + out GEMV), crossatt, ffn, lm. reps > 1 = that many tokens chained in one command buffer.
   const encTok = (t, read, only = null, reps = 1) => {
     const e = dev.createCommandEncoder(); let p = e.beginComputePass();
@@ -322,7 +322,7 @@ export function buildDecoder(dev, M, opts) {
     return e.finish();
   };
   const med = (a) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
-  // E1019 GPU loop: K tokens per command buffer, the state read back after each chunk
+  // GPU loop: K tokens per command buffer, the state read back after each chunk
   let encLoop = null, stRb = null;
   if (gpuLoop) {
     const partB = buf(2 * NCH);
@@ -350,8 +350,8 @@ export function buildDecoder(dev, M, opts) {
   }
   return {
     report, weights: Wd,   // weights: only with opts.debugW (the gate)
-    // E1019: greedy decode on the GPU from [2]; returns the history (decoder ids incl. the start token) and chunk count
-    // E1035a: maxLen (optional) = tjs max_length = 1 + max_new_tokens; EOS is forced at maxLen − 1 like ForcedEOS
+    // greedy decode on the GPU from [2]; returns the history (decoder ids incl. the start token) and chunk count
+    // maxLen (optional) = tjs max_length = 1 + max_new_tokens; EOS is forced at maxLen − 1 like ForcedEOS
     async generate(maxTok = 200, K = 8, maxLen = 0) {
       if (maxLen && maxLen + 1 > Tmax) throw new Error('max_length ' + maxLen + ' > ' + (Tmax - 1));
       const s0 = new Uint32Array(SH + Tmax); s0[0] = 0; s0[1] = 2; s0[2] = 0; s0[3] = 1; s0[4] = maxLen; s0[SH] = 2; dev.queue.writeBuffer(stBuf, 0, s0);
@@ -364,7 +364,7 @@ export function buildDecoder(dev, M, opts) {
       }
       return { ids: Array.from(st.subarray(SH, SH + st[3])), chunks };
     },
-    // E1017: wall time per submit (submit → onSubmittedWorkDone), median of n; t fixed at 15 (self L = 16)
+    // wall time per submit (submit → onSubmittedWorkDone), median of n; t fixed at 15 (self L = 16)
     async profile(n = 15) {
       const work = gpuWork(dev);
       dev.queue.writeBuffer(uL, 0, new Uint32Array([16, 0, 0, 0])); const out = {};

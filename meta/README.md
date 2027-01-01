@@ -2,17 +2,15 @@
 
 Add `import tinyfused.auto` before your model library imports. TinyFused routes supported inference calls to GPU kernels and leaves other calls to the original library.
 
-Install the `cuda` extra for NVIDIA GPUs on Linux or `metal` for Apple Silicon. The base package discovers installed backends and controls routing. The kernels come with the backend you choose.
-
-The 0.1 API is experimental.
+Choose a backend for NVIDIA GPUs on Linux or Apple Silicon. TinyFused loads the matching kernels and tracks which calls use them.
 
 ## Quick start
 
-Choose one command for the MiniLM example, or [install from source](../docs/from-source.md#python) and add Sentence Transformers to the same environment.
+Choose the command for your computer. It also installs the libraries of the example. You can [build from source](../docs/from-source.md#python) instead.
 
 ```sh
-python -m pip install 'tinyfused[metal]' sentence-transformers   # Apple Silicon
-python -m pip install 'tinyfused[cuda]' sentence-transformers    # NVIDIA on Linux
+python -m pip install 'tinyfused[cuda]' sentence-transformers==6.3.0 transformers==5.27.0   # NVIDIA on x86_64 Linux
+python -m pip install 'tinyfused[metal]' sentence-transformers==6.3.0 transformers==5.27.0  # Apple Silicon
 ```
 
 Save this as `example.py` and run `python example.py`. The first run downloads MiniLM.
@@ -27,9 +25,9 @@ print(vectors.shape)
 print(getattr(model, "tinyfused", {}).get("calls"))
 ```
 
-Expect `(2, 384)`. On a supported configuration, the second line shows `{'accelerated': 1, 'original': 0}`. If you see `None`, the original library handled the call. Run `python -m tinyfused doctor` to check your setup.
+Expect `(2, 384)` and `{'accelerated': 1, 'original': 0}` when TinyFused handles the call. `None` means the model ran without a TinyFused adapter. With some other library versions, `compared` means both ran and you received the original result. Run `python -m tinyfused doctor` to check your setup.
 
-If your model library is already installed, omit `sentence-transformers` from the command. The pages for [Metal](../packages/tinyfused-metal/README.md) and [CUDA](../packages/tinyfused-cuda/README.md) list the supported libraries, models and versions.
+For other models, see [Metal](../packages/tinyfused-metal/README.md) or [CUDA](../packages/tinyfused-cuda/README.md) for supported libraries, models and versions.
 
 ## What to expect
 
@@ -38,7 +36,7 @@ If your model library is already installed, omit `sentence-transformers` from th
 - On a Mac, load rerankers with `dtype=torch.float16` to enable acceleration.
 - With some [untested library versions](../docs/getting-started.md#library-versions-that-were-not-tested), the first three calls compare both implementations and return the original result. A match on three calls cannot guarantee agreement on every input.
 - `tinyfused.install()` and `tinyfused.uninstall()` affect the whole process. Configure TinyFused once in your application.
-- Tested devices include NVIDIA T4, L4, RTX 3090, A100 and RTX PRO 6000 Blackwell, plus Apple M1 and M3 Pro.
+- The 0.1.0 packages were tested on an RTX 3090 and an Apple M3 Pro. Earlier builds also ran on NVIDIA T4, L4, A100 and RTX PRO 6000 Blackwell, and on an Apple M1.
 
 ## Commands
 

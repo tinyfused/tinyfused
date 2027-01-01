@@ -1,7 +1,7 @@
-// fwd7_leader.js (E279, 0a): fwd5_leader.js with the model widths taken from the worker name as well:
+// fwd7_leader.js (0a): fwd5_leader.js with the model widths taken from the worker name as well:
 // SPDX-License-Identifier: MIT
 // 'leader-L12-S512-H768' → H 768, DH 64, 12 heads, FF 3072 (bge-base). Without an H part it is fwd5_leader.js
-// (H 384, DH 32, same PAGES / SLOT / jobs / reference), so the 384 models' outputs must stay bit-identical (E279 checks).
+// (H 384, DH 32, same PAGES / SLOT / jobs / reference), so the 384 models' outputs must stay bit-identical (checks).
 // The page must build the binary with fwd6_wat.forwardWatP(PAGES, fma, shared, { H, DH, SM }) using pagesFor7 below.
 const NP = (self.name || 'leader').split('-'), SHARED = NP[0] !== 'noshare', LAYERS = Number((NP[1] || 'L6').slice(1));
 const BIG = NP.includes('S512'), HP = NP.find((x) => /^H\d+$/.test(x)), H = HP ? Number(HP.slice(1)) : 384;
@@ -68,7 +68,7 @@ async function startPool(Pn, spin, spinMs) {
   if (!SHARED && Pn !== 1) throw new Error('non-shared memory: P must be 1');
   const inst = new WebAssembly.Instance(mod, { env: { mem } }); run = inst.exports.run;
   Atomics.store(c, 0, 0); Atomics.store(c, 1, 0); Atomics.store(c, 4, 0); Atomics.store(c, 5, Pn - 1);
-  // E921: helpers from inlined source (a bundler copies this leader as an asset but never its string-URL helpers, and a
+  // helpers from inlined source (a bundler copies this leader as an asset but never its string-URL helpers, and a
   // missing helper used to hang here forever); start-up now rejects on a helper error or after 10 s.
   const hurl = URL.createObjectURL(new Blob([spinMs ? HELPER2_SRC : HELPER_SRC], { type: 'text/javascript' }));
   const hs = []; for (let i = 1; i < Pn; i++) hs.push(new Worker(hurl));
@@ -115,16 +115,16 @@ onmessage = async (e) => {
     if (d.cmd === 'init') { mod = await WebAssembly.compile(d.bin); T = d.tensors;
       word16 = T.word instanceof Uint16Array ? new Float16Array(T.word.buffer, T.word.byteOffset, T.word.length) : null;
       const t0 = now(); load(); writeJobs();
-      // E547: the layer weights now live in wasm memory; drop the transferred f32 copies (only the dev 'check' read them)
+      // the layer weights now live in wasm memory; drop the transferred f32 copies (only the dev 'check' read them)
       T = { word: T.word, pos: T.pos, typ: T.typ, lnG: T.lnG, lnB: T.lnB, layers: null }; for (let s = 0; s < 8; s++) I[(SCR + (s + 1) * SLOT) / 4 - 1] = CANARY; postMessage({ inited: { layers: LAYERS, H, DH, pages: PAGES, big: BIG, slim: SLIM, jobs: jobs.length, w_mb: r4(wElems * 4 / 1e6), mem_end: off, pack_ms: r4(now() - t0) } }); return; }
     if (d.cmd === 'pool') { await startPool(d.P, d.spin, d.spinMs); postMessage({ pool: d.P, shared: SHARED }); return; }
     if (d.cmd === 'canary') { const ok = []; for (let s = 0; s < 8; s++) ok.push(I[(SCR + (s + 1) * SLOT) / 4 - 1] === CANARY); postMessage({ canary: ok }); return; }
     if (d.cmd === 'stop') { await stopPool(); postMessage({ stopped: 1 }); return; }
-    if (d.cmd === 'check') { if (!T.layers) throw new Error('check: layer tensors released after init (E547)'); const S = forward(d.ids); const h = hidden(S); const t0 = now(); const ref = reference(d.ids); postMessage({ check: { ...compare(h, ref, S), ref_ms: r4(now() - t0) } }); return; }
+    if (d.cmd === 'check') { if (!T.layers) throw new Error('check: layer tensors released after init'); const S = forward(d.ids); const h = hidden(S); const t0 = now(); const ref = reference(d.ids); postMessage({ check: { ...compare(h, ref, S), ref_ms: r4(now() - t0) } }); return; }
     throw new Error('unknown cmd ' + d.cmd);
   } catch (err) { postMessage({ error: String(err && err.stack || err) }); }
 };
-// E921: verbatim bodies of fwd_helper.js (E238d) and fwd2_helper.js (E240); keep in sync with those files.
+// verbatim bodies of fwd_helper.js and fwd2_helper.js; keep in sync with those files.
 const HELPER_SRC = `onmessage = (e) => {
   const { mod, mem, spin, scr } = e.data;
   const run = new WebAssembly.Instance(mod, { env: { mem } }).exports.run;

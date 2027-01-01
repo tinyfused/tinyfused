@@ -1,22 +1,35 @@
 # @tinyfused/transformers
 
-Faster WebGPU kernels for [Transformers.js](https://github.com/huggingface/transformers.js), with the same API.
-Change one import. Transformers.js handles unsupported models and options.
+Use WebGPU kernels for supported [Transformers.js](https://github.com/huggingface/transformers.js) pipeline calls. Transformers.js handles other models and options.
 
 ```sh
-npm install --save-exact @huggingface/transformers@4.4.0 @tinyfused/transformers
+npm install --save-exact @tinyfused/transformers @huggingface/transformers@4.4.0
 ```
+
+In a browser with WebGPU, change the pipeline import. The MiniLM example below needs an adapter with `shader-f16`, even with FP32 weights.
 
 ```js
-import { pipeline } from '@tinyfused/transformers'; // instead of '@huggingface/transformers'
+import { pipeline } from '@tinyfused/transformers';
 
-const embed = await pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2', { device: 'webgpu', dtype: 'fp32' });
-const vectors = await embed(['A short query.', 'Another text.'], { pooling: 'mean', normalize: true });
-
-embed.tinyfused.accelerated; // true when the kernels run
-embed.tinyfused.reason;      // otherwise, why the original runs
-await embed.dispose();
+const embed = await pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2', {
+  device: 'webgpu', dtype: 'fp32',
+});
+try {
+  const before = { ...embed.tinyfused?.calls };
+  const vectors = await embed(['A short query.', 'Another text.'], {
+    pooling: 'mean', normalize: true,
+  });
+  const status = embed.tinyfused;
+  console.log(vectors.dims, before, status?.calls);
+  console.log(status?.fallbacks, status?.reason);
+} finally {
+  await embed.dispose();
+}
 ```
+
+Look for `[2, 384]` and an increase in `calls.accelerated`. A call without mean pooling or normalization increases `calls.original` on this wrapper. Check `fallbacks` for the first 50 reasons. With the optional short-text CPU path, check `calls.cpu` too. The pipeline can still show `accelerated: true` when a particular input uses the original.
+
+On the accelerated MiniLM pipeline, `embed.model` is the model ID. Use the original SDK if you call the underlying model object directly.
 
 To keep your imports as they are, use the build plugins of [`tinyfused`](../../packages/tinyfused-js/README.md).
 
@@ -48,7 +61,9 @@ Most calls run in Transformers.js by default. It was faster in most CPU tests.
 
 ## Supported models
 
-Pass `device: 'webgpu'`. The default FP32 works for all of them, with two exceptions:
+Pass `device: 'webgpu'`. Set `dtype: 'fp32'` for the FP32 MiniLM path shown above.
+When you omit `dtype`, supported text encoders can load FP16 weights.
+For the following two models, specify the precision explicitly.
 `onnx-community/bge-reranker-v2-m3-ONNX` needs `dtype: 'fp16'`, and `onnx-community/grounding-dino-tiny-ONNX` needs an
 explicit `dtype: 'fp32'`.
 
@@ -91,4 +106,4 @@ If an accelerated call fails, the original repeats it and `.tinyfused.fallbacks`
 ## Licence
 
 MIT, see `LICENSE`. Transformers.js is Apache-2.0 and stays your own dependency. Model weights are downloaded from their
-repositories under their own licences; `ATTRIBUTION.md` names the sources.
+repositories under their own licences. `ATTRIBUTION.md` names the sources.

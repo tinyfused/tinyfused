@@ -7,9 +7,9 @@
 // import graph, accelerated path and fallback alike.
 //
 // Deliberate differences from kokoro-js 1.2.1 (README compatibility table):
-//   1. phonemes come from Misaki (Kokoro's own G2P) instead of eSpeak NG, so ids / audio differ by design (gate E690);
+//   1. phonemes come from Misaki (Kokoro's own G2P) instead of eSpeak NG, so ids / audio differ by design (gate);
 //   2. stream(string) closes its splitter: it yields every sentence and ends (kokoro-js 1.2.1 never ends and withholds
-//      the last sentence, E692);
+//      the last sentence);
 //   3. generate(text) longer than one 510-phoneme chunk returns all chunks concatenated (kokoro-js truncates).
 import { StyleTextToSpeech2Model, AutoTokenizer, Tensor, RawAudio, env as hfEnv } from '@huggingface/transformers';
 import { TextSplitterStream } from './tf_splitter.js';
@@ -150,7 +150,7 @@ export class KokoroTTS {
     }
     const tts = new KokoroTTS({ dispose: () => tts._tfDispose() }, tokenizer);
     tts._text = text;
-    tts._tf = { device: g.device, ...parts, queue: Promise.resolve(), original: null, options: { dtype, device, progress_callback }, model_id, warned: false, speedOne: tinyfused.acceleratedSpeed !== true };   // E913b: speed ≠ 1 opt-in until gate v3's PyTorch anchor runs at s ≠ 1
+    tts._tf = { device: g.device, ...parts, queue: Promise.resolve(), original: null, options: { dtype, device, progress_callback }, model_id, warned: false, speedOne: tinyfused.acceleratedSpeed !== true };   // speed ≠ 1 opt-in until gate v3's PyTorch anchor runs at s ≠ 1
     tts.tinyfused = acceleratedStatus({ calls: { accelerated: 0, original: 0 }, fallbacks: [], text: text.status });
     tts._tfEnds();
     await textReady;
@@ -283,7 +283,7 @@ export class KokoroTTS {
       splitter = new TextSplitterStream();
       const chunks = split_pattern ? text.split(split_pattern).map((s) => s.trim()).filter((s) => s.length > 0) : [text];
       splitter.push(...chunks);
-      splitter.close();   // difference 2 (E692)
+      splitter.close();   // difference 2
     } else throw new Error('Invalid input type. Expected string or TextSplitterStream.');
     for await (const sentence of splitter) {
       const chunks = await this._text.chunks(sentence, lang);

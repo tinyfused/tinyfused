@@ -1112,6 +1112,73 @@ def writes(tensor: Any) -> tuple[int, int]:
     return tensor._version, _mark_value(tensor)
 
 
+def global_hooks() -> bool:
+    """Tell whether the program asked PyTorch to call it at every layer of every model."""
+    from torch.nn.modules import module as every
+
+    return bool(every._global_forward_hooks or every._global_forward_pre_hooks)
+
+
+class LoadedWeights:
+    """Notice that a model no longer is what an engine loaded from the checkpoint.
+
+    ``model.to(device)`` keeps the parameters and their number of writes, and puts a copy
+    in the place of each buffer. A write through ``.data`` shows in neither.
+    """
+
+    def __init__(self, model: Any) -> None:
+        # These references keep the address of a replaced tensor from being used again.
+        self._parameters = list(model.parameters())
+        self._writes = self._now(self._parameters)
+        self._buffers = dict(model.named_buffers())
+        self._buffer_writes = self._now(self._buffers.values())
+        self._modules = list(model.modules())
+        self._calls = self._layers(model)
+
+    @staticmethod
+    def _now(tensors: Iterable[Any]) -> list[Any]:
+        return [None if one.is_inference() else writes(one) for one in tensors]
+
+    @staticmethod
+    def _layers(model: Any) -> list[Any]:
+        """Return what runs with the calls of each layer. An adapter replaces the ``forward`` of the model itself."""
+        return [
+            (tuple(layer._forward_pre_hooks), tuple(layer._forward_hooks), None if layer is model else vars(layer).get("forward"))
+            for layer in model.modules()
+        ]
+
+    def _same_buffers(self, model: Any) -> bool:
+        live = dict(model.named_buffers())
+        if live.keys() != self._buffers.keys() or self._now(self._buffers.values()) != self._buffer_writes:
+            return False
+        if not all(map(is_, live.values(), self._buffers.values())):
+            if not all(map(_equal_values, live.values(), self._buffers.values())):
+                return False
+            self._buffers, self._buffer_writes = live, self._now(live.values())
+        return True
+
+    def same(self, model: Any) -> bool:
+        live = list(model.parameters())
+        return (
+            len(live) == len(self._parameters)
+            and all(map(is_, live, self._parameters))
+            and self._now(live) == self._writes
+            and self._same_buffers(model)
+            and len(layers := list(model.modules())) == len(self._modules)
+            and all(map(is_, layers, self._modules))
+            and self._layers(model) == self._calls
+            and not global_hooks()
+        )
+
+
+def _equal_values(one: Any, other: Any) -> bool:
+    """Compare a buffer with the one it replaced, which may be on another device and in another precision."""
+    import torch
+
+    one, other = (x.detach().to_dense().cpu() if x.is_sparse else x.detach().cpu() for x in (one, other))
+    return one.shape == other.shape and torch.equal(one, other.to(one.dtype))
+
+
 class _ModelKey(ref[Any]):
     """Keep distinct models apart even when their equality methods disagree."""
 

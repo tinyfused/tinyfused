@@ -30,6 +30,7 @@ from typing import Any, NamedTuple
 import numpy as np  # type: ignore[import-not-found]
 
 from . import _release_trial
+from ._dropin_shared import none_if_full
 from ._text_lists import GROUP
 
 _PIPELINE = "FillMaskPipeline"
@@ -309,7 +310,7 @@ class _Call:
                 for x in given.values()
             ):
                 self._strings = _Strings.of(self._pipe.tokenizer)
-                found = self._words({name: x.numpy() for name, x in given.items()})
+                found = none_if_full(partial(self._words, {name: x.numpy() for name, x in given.items()}))
         return self._pipe.forward(model_inputs, **params) if found is None else {"words": found}
 
     def answers(self, texts: list[str]) -> list[Any] | None:
@@ -521,6 +522,10 @@ def run_single(original: Callable[..., Any]) -> Callable[..., Any]:
     return run
 
 
+def _asked(call: _Call, texts: list[str]) -> tuple[_Call, Any]:
+    return call, call.answers(texts)
+
+
 def get_iterator(original: Callable[..., Any]) -> Callable[..., Any]:
     """``get_iterator`` of a pipeline: a list, a dataset or a generator of texts."""
 
@@ -536,7 +541,8 @@ def get_iterator(original: Callable[..., Any]) -> Callable[..., Any]:
             for start in range(0, len(inputs), size):
                 part = inputs[start : start + size]
                 call = _call_of(self, postprocess_params, later=True)
-                found = None if call is None else call.answers(part)
+                # Without memory the pipeline itself goes on: the stand-in would ask the kernels again.
+                call, found = (None, None) if call is None else none_if_full(partial(_asked, call, part)) or (None, None)
                 yield from ask(self if call is None else call, part) if found is None else found
 
         call = _call_of(self, postprocess_params, later=True)

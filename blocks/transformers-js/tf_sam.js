@@ -6,7 +6,7 @@
 //
 // Accelerated: SamModel.from_pretrained('Xenova/slimsam-77-uniform', { device: 'webgpu', dtype: fp32 | fp16 | auto |
 // unset, revision: unset | 'main' | the pinned one }) on an adapter with shader-f16 → tinyfused's WGSL image encoder
-// (slimsam.js, 0.2 rc kernels) and WGSL prompt encoder + mask decoder (dec_gpu.js, E677 / E680).
+// (slimsam.js, 0.2 rc kernels) and WGSL prompt encoder + mask decoder (dec_gpu.js).
 //   - get_image_embeddings({ pixel_values }) with pixel_values [1, 3, 1024, 1024] float32 (what SamProcessor returns)
 //     → { image_embeddings [1, 256, 64, 64], image_positional_embeddings [1, 256, 64, 64] } (the original's Tensor class).
 //   - model(inputs) / model.forward(inputs) with image_embeddings (or pixel_values) and input_points [1, 1, P, 2]
@@ -18,17 +18,17 @@
 import * as T from '@huggingface/transformers';
 import { pipelineLifetime, disposeAll, short, cpuDevice, modelGuards, fallbackStatus, acceleratedStatus, loadGuards, announce, optionReasons, watchDeviceLost, setStatus, ownDevice, tfOptions, lazyOriginal, throwIfStrict, transformersDisableReason } from './tf_status.js';
 import { createSlimSam, DECODER } from './slimsam.js';
-import { samDevice, releaseSamDevice, samLimits } from './sam_device.js'; // E1168 C1: one GPUDevice per process
+import { samDevice, releaseSamDevice, samLimits } from './sam_device.js'; // C1: one GPUDevice per process
 import { decoderInits, decoderWeights } from './sam_dec_ref.js';   // = sam03-dev-r1/dec_ref.js (renamed in the package)
 import { createGpuDecoder } from './sam_dec_gpu.js';               // = sam03-dev-r1/dec_gpu.js (renamed: Whisper owns dec_gpu.js)
-import { patchPreprocess } from './tf_sam_pre.js';                 // E761 exact fused preprocess
+import { patchPreprocess } from './tf_sam_pre.js';                 // exact fused preprocess
 
 export const SAM_MODELS = { 'Xenova/slimsam-77-uniform': { rev: '5850ab45f587c112167512ffef949107115e26a0' } };
 const OK_DTYPES = [undefined, 'fp32', 'fp16', 'auto'];
 
 
 async function loadGpu(tf, get = globalThis.fetch) {
-  // E749: f32-storage GEMMs (Equivalence pt 3). E757: f16 'auto' → U16X kernels where the adapter lacks 'shader-f16'
+  // f32-storage GEMMs (Equivalence pt 3). f16 'auto' → U16X kernels where the adapter lacks 'shader-f16'
   // (tinyfused.f16: true requires it, false forces U16X). Throws SlimSamUnsupported (no WebGPU / limits).
   const sam = await createSlimSam({ decoder: false, gemmSt: 'f32', f16: tf.f16 ?? 'auto', fetch: get });
   try {  // SlimSAM holds the GPUDevice from here on: a failed decoder download or build releases it
@@ -168,7 +168,7 @@ export class SamModel {
       if (T.env[key]) reasons.push('env.' + key);
     }
     let acc = null;
-    if (!wasm && !reasons.length) reasons.push(...await loadGuards(T, opts)); // E1012: before any weight request
+    if (!wasm && !reasons.length) reasons.push(...await loadGuards(T, opts)); // before any weight request
     if (!reasons.length) {
       try {
         acc = wasm
@@ -199,7 +199,7 @@ function samPostWhy(proc, masks, original_sizes, reshaped_input_sizes, o) {
   return data ? { why: null, data } : { why: 'masks tensor unsupported', data: null };
 }
 
-/* E751: AutoProcessor.from_pretrained(<an accelerated SAM id>) → the original processor, with post_process_masks run on
+/* AutoProcessor.from_pretrained(<an accelerated SAM id>) → the original processor, with post_process_masks run on
    the GPU (tf_sam_post.js) for its default options (mask_threshold 0, binarize true, pad_size unset / 1024 × 1024) and
    masks [1, 1, 3, 256, 256] float32; anything else, or any GPU error, → the original method. Its own WebGPU device. */
 export class AutoProcessor {
@@ -210,7 +210,7 @@ export class AutoProcessor {
     const counts = { accelerated: 0, original: 0 };   // post_process_masks calls per path
     const disAtLoad = transformersDisableReason();
     if (disAtLoad) { setStatus(proc, { ...fallbackStatus([disAtLoad]), counts, fallbacks: [], preprocess: null }); return proc; }
-    // E761: exact fused preprocess (CPU, bitwise = the original's pixel_values), independent of WebGPU
+    // exact fused preprocess (CPU, bitwise = the original's pixel_values), independent of WebGPU
     let pre = null;
     try { if (tinyfused.preprocess === false) pre = { disabled: 'tinyfused.preprocess is false' }; else if (proc.image_processor && typeof proc.image_processor.preprocess === 'function') pre = patchPreprocess(proc.image_processor, T); } catch (e) { pre = { disabled: 'patch failed: ' + String(e && e.message || e).slice(0, 200) }; }
     if (typeof proc.post_process_masks !== 'function') { setStatus(proc, { ...fallbackStatus(['processor has no post_process_masks']), counts, fallbacks: [], preprocess: pre }); return proc; }
@@ -218,9 +218,9 @@ export class AutoProcessor {
     const orig = proc.post_process_masks.bind(proc);
     const status = acceleratedStatus({ counts, fallbacks: [], preprocess: pre });
     let gp = null, busy = Promise.resolve();
-    // E1168 C1: on Deno / Node / Bun (wgpu, Dawn) the post borrows the model's device (one device per process; E1167).
-    // E1191 F1: in browsers the post takes its own device (rc.1 form): sharing doubled the click decode on Chrome / Vulkan
-    // (E1190: image → first mask S−/B 0.566 [0.526, 0.605], RTX 3090). Re-acquired after a loss / dispose either way.
+    // C1: on Deno / Node / Bun (wgpu, Dawn) the post borrows the model's device (one device per process).
+    // F1: in browsers the post takes its own device (rc.1 form): sharing doubled the click decode on Chrome / Vulkan
+    // (image → first mask S−/B 0.566 [0.526, 0.605], RTX 3090). Re-acquired after a loss / dispose either way.
     const SHARE = typeof Deno !== 'undefined' || !!(globalThis.process?.versions?.node);
     // the post's own device (browsers) is owned through ownDevice: destroyed if the post module or its build fails; the
     // shared device (SHARE) is only borrowed, never destroyed here

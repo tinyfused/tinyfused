@@ -60,7 +60,7 @@ export class SpacyTokenizer {
     const deep = v => v instanceof Uint8Array ? td.decode(v) : Array.isArray(v) ? v.map(deep)
       : v instanceof Map ? Object.fromEntries([...v].map(([k, x]) => [k instanceof Uint8Array ? td.decode(k) : String(k), deep(x)]))
       : (v && typeof v === 'object') ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : v;
-    const d = deep(unpack(buf)); // msgpack_mini (local) replaces the @msgpack/msgpack CDN import (run 28)
+    const d = deep(unpack(buf)); // msgpack_mini (local) replaces the @msgpack/msgpack CDN import
     return new SpacyTokenizer(d);
   }
   constructor(d) {

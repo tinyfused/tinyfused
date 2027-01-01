@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     import numpy as np  # type: ignore[import-not-found]
 
 
+from ._dropin_shared import MISTAKE
 from ._speech import SpeechBackend
 
 
@@ -113,9 +114,9 @@ def compression_ratio(text: str) -> float:
 
 def temperatures(temperature: Any) -> Tuple[float, ...]:
     """Return the temperature schedule openai-whisper walks for one window."""
-    if isinstance(temperature, (list, tuple)):
-        return tuple(float(t) for t in temperature)
-    return (float(temperature),)
+    if isinstance(temperature, (int, float)):
+        return (float(temperature),)
+    return tuple(float(t) for t in temperature)
 
 
 def max_candidates(beam: int, patience: Optional[float]) -> int:
@@ -139,6 +140,8 @@ def _unsupported_beam(decode_options: Dict[str, Any]) -> str:
 
 def unsupported(options: Dict[str, Any], decode_options: Dict[str, Any]) -> str:
     """Return why the native loop cannot run this ``transcribe`` call, or ``""``."""
+    if not isinstance(options["temperature"], (int, float, list, tuple)):
+        return f"temperature={options['temperature']!r}"
     schedule = temperatures(options["temperature"])
     checks = (
         (not schedule or schedule[0] != 0, f"temperature={options['temperature']}"),
@@ -248,7 +251,12 @@ def transcribe(
         self._activation.active
         and self._dispatch._eligible(("whisper", "openai-whisper"), "whisper")
     )
-    reason = "inactive" if revoked else unsupported(options, decode_options)
+    try:
+        reason = "inactive" if revoked else unsupported(options, decode_options)
+        if not reason and self._changed():
+            reason = "model changed after loading"
+    except Exception as failure:  # the original says what is wrong with the options, if anything is
+        reason = f"{MISTAKE} ({type(failure).__name__}: {failure})"
     if reason:
         self._dispatch.note_delegation(
             self.tinyfused, reason, warn=reason != "inactive"
@@ -257,10 +265,16 @@ def transcribe(
             audio, **options, **decode_options
         )
         return result
-    transcription = _NativeTranscription(self, options, decode_options)
-    output: Dict[str, Any] = transcription.run(audio)
-    self._dispatch.count_accelerated(self.tinyfused)
-    return output
+
+    def attempt() -> Dict[str, Any]:
+        output: Dict[str, Any] = _NativeTranscription(self, options, decode_options).run(audio)
+        self._dispatch.count_accelerated(self.tinyfused)
+        return output
+
+    answer: Dict[str, Any] = self._dispatch.or_original(
+        self.tinyfused, attempt, lambda: self._get_stock().transcribe(audio, **options, **decode_options)
+    )
+    return answer
 
 
 class _NativeTranscription:

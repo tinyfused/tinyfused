@@ -183,7 +183,7 @@ struct Submit {
     }
 };
 
-struct Engine {
+struct Engine : tfmetal::Room {
     tfmetal::Context ctx, ctx_dec;
     tfmetal::M4Gemm m4;
     tfmetal::MappedWeights wts;
@@ -242,7 +242,24 @@ struct Engine {
     int vDh() const { return c.vD / c.v_heads; }
 
     id<MTLBuffer> buf(size_t bytes) {
-        return [ctx.device newBufferWithLength:std::max<size_t>(bytes, 16) options:MTLResourceStorageModeShared];
+        return kept([ctx.device newBufferWithLength:std::max<size_t>(bytes, 16) options:MTLResourceStorageModeShared]);
+    }
+
+    // After a text or vision call that failed, the next one makes its buffers again.
+    int no_text() {
+        cap_tokens = cap_T = 0;
+        cap_logits = 0;
+        ((Q35State*)st_buf.contents)->n_ctx = 0;
+        drop({ &d_tokens, &t_h, &t_xn, &t_proj, &t_q, &t_k, &t_v, &t_g, &t_b, &t_y, &t_o16, &t_q16, &t_act, &t_ids,
+               &t_rows, &t_pos3, &t_logits });
+        return -1;
+    }
+    int no_vision() {
+        cap_N = n_feat = 0;
+        cap_feat = 0;
+        drop({ &v_p32, &v_p16, &v_x, &v_x2, &v_xn, &v_qkv32, &v_qkv16, &v_attn, &v_mlp, &v_aux, &v_cu, &v_cu2, &v_perm,
+               &v_perm2, &feat });
+        return -1;
     }
 
     // ---------------------------------------------------------------------------------------
@@ -454,7 +471,7 @@ struct Engine {
         if (!resolve_tensors(err)) return false;
         if (!build_pipelines(err)) return false;
         if (!setup_weights(weight_mode, err)) return false;
-        alloc_persistent();
+        if (!alloc_persistent(err)) return false;
         m4.init(ctx);
         tfmetal::save_archive(ctx);
         tfmetal::save_archive(ctx_dec);
@@ -514,19 +531,16 @@ struct Engine {
         return true;
     }
 
-    void alloc_persistent() {
+    bool alloc_persistent(std::string& err) {
         st_buf = buf(sizeof(Q35State));
-        std::memset(st_buf.contents, 0, sizeof(Q35State));
         dummy = buf(256);
         std::vector<float> inv(c.rot / 2);
         for (int j = 0; j < c.rot / 2; ++j) inv[j] = (float)std::pow((double)c.rope_theta, -2.0 * j / (double)c.rot);
         inv_lm = buf(inv.size() * 4);
-        std::memcpy(inv_lm.contents, inv.data(), inv.size() * 4);
         int q = vDh() / 4;
         std::vector<float> iv(std::max(q, 1));
         for (int j = 0; j < q; ++j) iv[j] = (float)(1.0 / std::pow((double)c.v_rope_theta, (2.0 * j) / (double)(vDh() / 2)));
         inv_vis = buf(iv.size() * 4);
-        std::memcpy(inv_vis.contents, iv.data(), iv.size() * 4);
         size_t kv = (size_t)std::max(n_fa, 1) * c.kv_heads * max_ctx * c.head_dim * 2;
         kcache = buf(kv);
         vcache = buf(kv);
@@ -541,6 +555,11 @@ struct Engine {
         n_part = (c.vocab + 15) / 16;
         d_part = buf((size_t)n_part * sizeof(Q35ArgPart));
         cap_tokens = 0;
+        if (!has_room(err)) return false;
+        std::memset(st_buf.contents, 0, sizeof(Q35State));
+        std::memcpy(inv_lm.contents, inv.data(), inv.size() * 4);
+        std::memcpy(inv_vis.contents, iv.data(), iv.size() * 4);
+        return true;
     }
 
     void ensure_tokens(int n) {
@@ -794,6 +813,7 @@ struct Engine {
         size_t fcap = (size_t)(N / 4) * c.vis_out * 4;
         if (fcap > cap_feat) { feat = buf(fcap); cap_feat = fcap; }
         n_feat = 0;
+        if (!has_room(err)) return no_vision();
         std::memcpy(v_p32.contents, patches, (size_t)N * c.patch_k * 4);
         std::memcpy(v_aux.contents, aux, (size_t)N * 16);
         std::memcpy(v_cu.contents, cu, (size_t)(n_seg + 1) * 4);
@@ -848,7 +868,7 @@ struct Engine {
             out_rows = n_cur / 4;
             out_width = c.vis_out;
         }
-        if (!sub.finish(err)) return -1;
+        if (!sub.finish(err)) return no_vision();
         if (full) n_feat = out_rows;
         if (out) {
             if ((long long)out_rows * out_width > out_cap) { err = "output buffer too small"; return -1; }
@@ -1022,11 +1042,15 @@ struct Engine {
         st->max_new = 1;
     }
 
-    // Encodes embedding + layers [0, n_layers) of the prompt into sub.
+    // Encodes embedding + layers [0, n_layers) of the prompt into sub. Also makes room for n_tokens
+    // generated tokens and logits_bytes of logits, as nothing can be refused once the pass is open.
     bool encode_prefill(Submit& sub, const int* ids, int T, const int* img_row, const int* pos3, int next_rope,
-                        int n_layers, std::string& err) {
+                        int n_layers, int n_tokens, size_t logits_bytes, std::string& err) {
         if (!check_prompt(ids, T, img_row, pos3, err)) return false;
         ensure_T(T);
+        ensure_tokens(n_tokens);
+        if (logits_bytes > cap_logits) { t_logits = buf(logits_bytes); cap_logits = logits_bytes; }
+        if (!has_room(err)) { no_text(); return false; }
         std::memcpy(t_ids.contents, ids, (size_t)T * 4);
         int* rows = (int*)t_rows.contents;
         for (int t = 0; t < T; ++t) rows[t] = img_row ? img_row[t] : -1;
@@ -1202,21 +1226,19 @@ struct Engine {
         int n_layers = stop_layer >= 0 ? std::min(stop_layer, c.layers) : c.layers;
         if (logits_mode < 0 || logits_mode > 2) { err = "logits_mode must be 0, 1 or 2"; return -1; }
         if (stop_layer >= 0 && logits_mode != 0) { err = "stop_layer returns hidden states; use logits_mode 0"; return -1; }
+        const size_t logits_bytes = logits_mode == 2 ? (size_t)T * c.vocab * 4 : 0;
         Submit sub;
-        if (!encode_prefill(sub, ids, T, img_row, pos3, next_rope, n_layers, err)) return -1;
+        if (!encode_prefill(sub, ids, T, img_row, pos3, next_rope, n_layers, logits_mode == 1, logits_bytes, err)) return -1;
         long long need = stop_layer >= 0 ? (long long)T * c.D : logits_mode == 1 ? c.vocab : logits_mode == 2 ? (long long)T * c.vocab : 0;
         if (need > 0 && (!out || out_cap < need)) { err = "output buffer too small"; return -1; }
         if (logits_mode == 1) {
-            ensure_tokens(1);
             logits_last(sub, t_h, (size_t)(T - 1) * c.D * 4, 1);
             argmax_commit(sub.enc, 1);
         } else if (logits_mode == 2) {
-            size_t nb = (size_t)T * c.vocab * 4;
-            if (nb > cap_logits) { t_logits = buf(nb); cap_logits = nb; }
             norm_rows(sub.enc, false, t_h, lm_norm, 0, t_xn, T, c.D, c.eps, true);
             if (!gemm(sub.enc, t_xn, 0, embed.w, nullptr, t_logits, 0, T, c.vocab, c.D, kEpiFloat)) { err = "gemm pipeline failed"; return -1; }
         }
-        if (!sub.finish(err)) return -1;
+        if (!sub.finish(err)) return no_text();
         if (stop_layer >= 0) std::memcpy(out, t_h.contents, (size_t)T * c.D * 4);
         else if (logits_mode == 1) std::memcpy(out, d_logits.contents, (size_t)c.vocab * 4);
         else if (logits_mode == 2) std::memcpy(out, t_logits.contents, (size_t)T * c.vocab * 4);
@@ -1232,13 +1254,14 @@ struct Engine {
         if (st->n_ctx + 1 >= max_ctx) { err = "context full"; return -1; }
         if (out && out_cap < c.vocab) { err = "output buffer too small"; return -1; }
         ensure_tokens(1);
+        if (!has_room(err)) return no_text();
         st->cur_tok = token; st->done = 0; st->n_gen = 0; st->max_new = 1; st->n_eos = 0;
         Submit sub;
         sub.queue = ctx.queue;
         sub.profile = profile;
         sub.begin();
         decode_step(sub, out ? 1 : 0);
-        if (!sub.finish(err)) return -1;
+        if (!sub.finish(err)) return no_text();
         if (out) std::memcpy(out, d_logits.contents, (size_t)c.vocab * 4);
         return ((int*)d_tokens.contents)[0];
     }
@@ -1248,16 +1271,15 @@ struct Engine {
         if (max_new <= 0 || !out_tokens) { err = "max_new must be positive"; return -1; }
         if (n_eos < 0 || n_eos > kMaxEos || (n_eos > 0 && !eos)) { err = "at most 8 eos ids"; return -1; }
         auto t0 = std::chrono::steady_clock::now();
-        ensure_tokens(max_new);
         Submit sub;
-        if (!encode_prefill(sub, ids, T, img_row, pos3, next_rope, c.layers, err)) return -1;
+        if (!encode_prefill(sub, ids, T, img_row, pos3, next_rope, c.layers, max_new, 0, err)) return -1;
         Q35State* st = (Q35State*)st_buf.contents;
         st->max_new = max_new;
         st->n_eos = n_eos;
         for (int i = 0; i < n_eos; ++i) st->eos[i] = eos[i];
         logits_last(sub, t_h, (size_t)(T - 1) * c.D * 4, 0);
         argmax_commit(sub.enc, 1);
-        if (!sub.finish(err)) return -1;
+        if (!sub.finish(err)) return no_text();
         auto t1 = std::chrono::steady_clock::now();
         int steps_left = max_new - 1;
         int chunk = layers_per_commit != 0 ? 1 : std::max(1, steps_per_commit);
@@ -1274,14 +1296,14 @@ struct Engine {
             [s.cb commit];
             if (prev) {
                 tfmetal::wait_until_done(prev);
-                if (tfmetal::cb_chain_failed(prev, prev_chain, err)) { tfmetal::wait_until_done(s.cb); return -1; }
+                if (tfmetal::cb_chain_failed(prev, prev_chain, err)) { tfmetal::wait_until_done(s.cb); return no_text(); }
             }
             prev = s.cb;
             prev_chain = s.earlier;
         }
         if (prev) {
             tfmetal::wait_until_done(prev);
-            if (tfmetal::cb_chain_failed(prev, prev_chain, err)) return -1;
+            if (tfmetal::cb_chain_failed(prev, prev_chain, err)) return no_text();
         }
         int n = std::min(st->n_gen, max_new);
         std::memcpy(out_tokens, d_tokens.contents, (size_t)n * 4);

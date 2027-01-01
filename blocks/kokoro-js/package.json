@@ -14,7 +14,7 @@
     "misaki_en.js", "num2words_en.js", "fallback_en.js", "bart_g2p.js",
     "tf_files.js", "kokoro_front.js", "onnx_tap.js", "kokoro_network.js", "gen_build_v4.js", "gen_kernels_v4.js", "gen_kernels.js",
     "handoff.js", "gpu_work.mjs", "pool.js", "dec_kernels.js", "dec_build.js",
-    "types/kokoro.d.ts", "README.md", "LICENSE", "THIRD_PARTY_LICENSES.md", "CHANGES.upstream.md"
+    "types/kokoro.d.ts", "README.md", "DETAILS.md", "LICENSE", "THIRD_PARTY_LICENSES.md", "CHANGES.upstream.md"
   ],
   "dependencies": {
     "@huggingface/transformers": "3.5.1",

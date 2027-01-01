@@ -1,15 +1,15 @@
 # `tinyfused-metal`
 
-Use Metal kernels on Apple Silicon with your existing Python model library. Install the experimental backend through [`tinyfused[metal]`](../../meta/README.md).
+Use Metal kernels on Apple Silicon with your existing Python model library.
 
 ## Use it
 
 You need Apple Silicon, macOS 13 or later and Python 3.10 or later. For small inputs, prefer Python 3.12 or later.
 
-This example uses Sentence Transformers. Run the command below or [install from source](../../docs/from-source.md#python) and add Sentence Transformers to the same environment.
+Install TinyFused and the libraries of the example. You can [build from source](../../docs/from-source.md#python) instead.
 
 ```sh
-python -m pip install 'tinyfused[metal]' sentence-transformers
+python -m pip install 'tinyfused[metal]' sentence-transformers==6.3.0 transformers==5.27.0
 ```
 
 Add `import tinyfused.auto` before the library that loads your model.
@@ -24,11 +24,11 @@ print(vectors.shape)
 print(getattr(model, "tinyfused", {}).get("calls"))
 ```
 
-Expect `(2, 384)`. The counters `{'accelerated': 1, 'original': 0}` confirm TinyFused handled the call. If you see `None`, the original library ran. Check the warning or run `python -m tinyfused doctor`.
+Expect `(2, 384)` and `{'accelerated': 1, 'original': 0}` when TinyFused handles the call. `None` means the model ran without a TinyFused adapter. With some other library versions, `compared` means both ran and you received the original result. Run `python -m tinyfused doctor` to check your setup.
 
 Use `TINYFUSED_DISABLE=1` to disable all acceleration or `TINYFUSED_DISABLE=text_enc,vit` to disable only those engines. [See the setup guide](../../docs/getting-started.md).
 
-On an Apple M3 Pro, MiniLM took **1.34 ms** per text versus 2.25 ms for the original at batch size one (1.68×). With 64 texts the speedup was 1.08×. These measurements exclude startup and use a pre-0.1 build. The first run converts weights and compiles kernels, so short scripts can take longer.
+Keep the model loaded for repeated calls. The first call can include weight conversion and kernel compilation. [Measure speed on your GPU](../../README.md#try-it).
 
 ## Supported libraries and models
 
@@ -92,12 +92,12 @@ Most engines can try newer library versions by [comparing the first three calls]
 
 ## Limits
 
-- Tested on M1 and M3 Pro. M2, M4 and macOS 13–15 are untested.
+- The 0.1.0 packages were tested on an M3 Pro. Earlier builds also ran on an M1. M2, M4 and macOS 13–15 are untested.
 - **Rerankers need `dtype=torch.float16`.** A `CrossEncoder` with one score per pair in FP32, the default, [runs the original](../../docs/native-suites.md#embeddings-with-sentence-transformers).
 - **ResNet, ConvNeXt, EfficientNet, Swin and SegFormer need `dtype=torch.float16`** as well. In FP32 they run the original. ResNet-50 with images of 224 x 224 or 256 x 256 does so in FP16 too, because PyTorch is closer to FP32 there.
 - **Load Whisper with `dtype=torch.float16`.** On M1, measured speedups were 1.4–2× in FP16 and 1.1–1.9× for one recording in FP32. FP32 batches larger than eight use the original.
 - Most kernels compute in FP16 even when the model uses FP32. Outputs may differ from the original.
-- `install()` and `uninstall()` act on [the whole process](../../docs/getting-started.md#one-switch-for-the-whole-process). Categories can share an engine, so `tinyfused.uninstall("rerank")` turns the embeddings off too.
+- `install()` and `uninstall()` act on [the whole process](../../docs/native-suites.md#one-switch-for-the-whole-process). Categories can share an engine, so `tinyfused.uninstall("rerank")` turns the embeddings off too.
 - T5 and BART are accelerated in `generate()`, and in the encoder of a model in FP16. A whole decoder pass, `model(...)`, runs the original.
 - When an accelerated call fails after it starts, it raises `tinyfused_runtime.TinyfusedError`. It is not repeated on the original, unless the device ran out of memory.
 - Calls on one native handle run one after the other. Create one model per thread for parallelism.

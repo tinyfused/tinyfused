@@ -1,5 +1,5 @@
-// dec_gpu.js — E677 (dev probe): SlimSAM prompt encoder (JS, tiny) + mask decoder in WGSL on the encoder's own device,
-// reading the encoder output buffer (bOut, [256][4096]) directly. Semantics = dec_ref.js (pinned against ORT, E676).
+// dec_gpu.js — (dev probe): SlimSAM prompt encoder (JS, tiny) + mask decoder in WGSL on the encoder's own device,
+// reading the encoder output buffer (bOut, [256][4096]) directly. Semantics = dec_ref.js (pinned against ORT).
 // f32 throughout. Per image (setImage): keys0 = bOut^T + no_mask, kpe = pos^T, and block 0's prompt-independent
 // projections (token→image K / V, image→token Q). Per click: ≈ 60 dispatches, one command buffer, one readback.
 // SPDX-License-Identifier: MIT
@@ -47,7 +47,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid: vec
     }
   } }
 }`;
-// E678: small-n GEMV-style kernel (n ≤ 16 token rows): workgroup 256 = 64 columns × 4 k-slices, 8 rows per pass,
+// small-n GEMV-style kernel (n ≤ 16 token rows): workgroup 256 = 64 columns × 4 k-slices, 8 rows per pass,
 // k-slices reduced in workgroup memory. Same epilogue flags as gemmSrc. Dispatch (ceil(dout / 64)).
 const gemvSrc = ({ add = false, bias = true, act = 'none', res = false }) => /* wgsl */ `
 struct Dm { n: u32, din: u32, dout: u32, p: u32 };
@@ -83,7 +83,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     workgroupBarrier();
   }
 }`;
-// E680: token GEMM (n ≤ 16) spread over many workgroups: 256 threads = COLS columns × KS k-slices (contiguous slices of
+// token GEMM (n ≤ 16) spread over many workgroups: 256 threads = COLS columns × KS k-slices (contiguous slices of
 // din / KS), partial sums per (slice, row, col) in workgroup memory (KS·16·COLS = 4096 f32), epilogue parallel over
 // (row, col). Dispatch (dout / COLS). din must be divisible by KS (128 / 256 / 2048 with KS ≤ 32).
 const splitkSrc = ({ add = false, bias = true, act = 'none', res = false }, COLS) => { const KS = 256 / COLS; return /* wgsl */ `
@@ -258,7 +258,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   Mk[o] = m0; Mk[65536u + o] = m1; Mk[131072u + o] = m2;
 }`;
 
-export async function createGpuDecoder(dev, Wt, embBuf, pos, { gemv = false, splitk = true } = {}) { // E678: gemv DROPPED (0.962 > 0.90); E680: splitk KEEP (0.874) → default on
+export async function createGpuDecoder(dev, Wt, embBuf, pos, { gemv = false, splitk = true } = {}) { // gemv DROPPED (0.962 > 0.90); splitk KEEP (0.874) → default on
   const SB = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
   const up = (a) => { const b = dev.createBuffer({ size: Math.max(16, Math.ceil(a.byteLength / 16) * 16), usage: SB }); dev.queue.writeBuffer(b, 0, a); return b; };
   const mk = (n) => dev.createBuffer({ size: Math.max(16, n * 4), usage: SB });
@@ -296,7 +296,7 @@ export async function createGpuDecoder(dev, Wt, embBuf, pos, { gemv = false, spl
   gem(imgOps, 'add', A.keys0, A.kpe, wb(L0.t2i.k), wb(L0.t2i.bk), A.K0, 4096, 256, 128);
   gem(imgOps, 'plain', A.keys0, null, wb(L0.t2i.v), wb(L0.t2i.bv), A.V0, 4096, 256, 128);
   gem(imgOps, 'add', A.keys0, A.kpe, wb(L0.i2t.q), wb(L0.i2t.bq), A.Q0, 4096, 256, 128);
-  // E1171: wait = false submits only (queue order puts it after the encoder and before any later decode).
+  // wait = false submits only (queue order puts it after the encoder and before any later decode).
   async function setImage({ wait = true } = {}) { const work = gpuWork(dev); const e = dev.createCommandEncoder(); run(imgOps, e); work.submit(() => [e.finish()]); if (wait) await dev.queue.onSubmittedWorkDone(); await work.valid(); }
   // per click (cached per T)
   const clickOps = new Map();
@@ -346,7 +346,7 @@ export async function createGpuDecoder(dev, Wt, embBuf, pos, { gemv = false, spl
       gem(ops, 'plain', A.h2, null, wb(M.w2), wb(M.b2), [A.H, (i - 1) * 256], 1, 256, 32); } // 256-B slots (storage offset alignment)
     { const M = Wt.iou; gem(ops, 'relu', A.q2, null, wb(M.w0), wb(M.b0), A.h1, 1, 256, 256); gem(ops, 'relu', A.h1, null, wb(M.w1), wb(M.b1), A.h2, 1, 256, 256); gem(ops, 'plain', A.h2, null, wb(M.w2), wb(M.b2), A.iou, 1, 256, 4); }
     ops.push([P.mask, bg(P.mask, [A.G2, wb(Wt.ub2), A.H, A.mask]), [1024, 1, 1]]);
-    // E677 profiling tags (no effect unless decode() is given a skip set)
+    // profiling tags (no effect unless decode is given a skip set)
     const isG = (p) => Object.keys(GV).some((k) => P['g_' + k] === p);
     for (const o of ops) o.tag = o[0] === 'copy' ? 'copy' : o.gv ? 'gemm_tok' : isG(o[0]) ? (o[2][1] >= 64 ? 'gemm_img' : 'gemm_tok') : (o[0] === P.ln || o[0] === P.lnAdd) ? (o[2][0] >= 4096 ? 'ln_img' : 'ln_tok')
       : o[0] === P.t2i ? 't2i' : o[0] === P.i2t ? 'i2t' : o[0] === P.self ? 'self' : o[0] === P.upLN ? 'upLN' : o[0] === P.mask ? 'mask' : 'other';
@@ -362,7 +362,7 @@ export async function createGpuDecoder(dev, Wt, embBuf, pos, { gemv = false, spl
       const e = lab === 0 ? Wt.pt0 : lab === 1 ? Wt.pt1 : null; if (e) for (let c = 0; c < 256; c++) tok[o + c] += e[c]; }
     return { T, tok };
   }
-  // E679 (timing only): ops whose tag is in `empty` (or all, with '*') run an empty kernel on the same grid
+  // (timing only): ops whose tag is in `empty` (or all, with '*') run an empty kernel on the same grid
   const emptyP = dev.createComputePipeline({ layout: 'auto', compute: { module: dev.createShaderModule({ code: '@compute @workgroup_size(64) fn main() {}' }), entryPoint: 'main' } });
   async function decode(points, labels, skip = null, empty = null) {
     const { T, tok } = prompt(points, labels);

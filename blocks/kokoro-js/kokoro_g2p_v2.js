@@ -7,7 +7,7 @@
 // Differences from upstream Kokoro: the OOV fallback is the rule-based port (fallback_en.js, piece mode) instead of
 // eSpeak; mode 'exact' = fallback None (the gated mode: byte-exact vs pinned Python misaki 0.8.1 goldens).
 import { SpacyTokenizer } from './spacy_tok.js';
-import { SpacyTagger, BASE_NORMS } from './spacy_tagger_v3.js';   // E702 blocked maxout + E847 pad-row pruning (bitwise)
+import { SpacyTagger, BASE_NORMS } from './spacy_tagger_v3.js';   // blocked maxout + pad-row pruning (bitwise)
 import { G2P, KOKORO_VOCAB } from './misaki_en.js';
 import { RuleFallback } from './fallback_en.js';
 
@@ -17,7 +17,7 @@ export const DEFAULTS = Object.freeze({
   spacy: 'https://huggingface.co/spacy/en_core_web_sm/resolve/8fb6f8155286360bf5486fe399e2738d1df7ded2/', // 3.7.1
   normMode: 'lex',
   mode: 'fallback',        // 'fallback' (default) | 'exact'
-  fallbackMode: 'piece',   // 'piece' (E222 default) | 'run' (Python / Swift semantics)
+  fallbackMode: 'piece',   // 'piece' (default) | 'run' (Python / Swift semantics)
 });
 const MAX_PS = 510;
 // SHA-256 of Misaki's lexicons at commit e409fa7 (GitHub raw bytes = jsDelivr's mirror). Every lexicon is checked
@@ -53,7 +53,7 @@ export function unmapped(ps) { const u = new Set(); for (const c of ps) if (KOKO
 
 // --- hexgrad/kokoro pipeline.py, ported verbatim (code-point lengths = Python len) ---
 const tokensToPs = toks => toks.map(t => (t.phonemes ?? '') + (t.whitespace ? ' ' : '')).join('').trim();
-// whitespace after the chunk's last phoneme (tokens after it may carry empty phonemes, e.g. '*'): E227 rejoin flag
+// whitespace after the chunk's last phoneme (tokens after it may carry empty phonemes, e.g. '*'): rejoin flag
 const trailingWs = toks => { for (let i = toks.length - 1; i >= 0; i--) { if (toks[i].whitespace) return true; if (toks[i].phonemes) return false; } return false; };
 const tokensToText = toks => toks.map(t => t.text + t.whitespace).join('').trim();
 function waterfallLast(tokens, nextCount, waterfall = ['!.?…', ':;', ',—'], bumps = [')', '”']) {
@@ -115,10 +115,10 @@ export class KokoroG2P {
   // Kokoro's text path: [{text, phonemes, ids, truncated}] per chunk; warnings for unmapped characters / cuts
   // { stream: true } (tinyfused deviation, for time to first audio): the WHOLE-paragraph tokens (gated phonemes) are
   // also cut after every sentence-final token (phonemes in '!.?…', plus a following ')' / '”'), then each sentence
-  // goes through upstream's ≤ 510 chunking; the chunks rejoin to the same phoneme string (asserted in E227).
+  // goes through upstream's ≤ 510 chunking; the chunks rejoin to the same phoneme string (asserted in).
   // A run of sentence-final tokens ("?!", "!!!", ". . .") and following ')' / '”' / whitespace-only tokens stays with
   // the sentence it ends (no punctuation-only chunk). { debug: true } adds .tokens (the chunk's token objects) and
-  // .paraTokens (the paragraph's whole token list, on the first chunk of each paragraph) for E227's partition check.
+  //.paraTokens (the paragraph's whole token list, on the first chunk of each paragraph) for 's partition check.
   chunks(text, { stream = false, debug = false } = {}) {
     const out = [];
     const paras = String(text).trim().split(/\n+/u);
@@ -127,7 +127,7 @@ export class KokoroG2P {
     const sentences = tokens => {
       if (!stream) return [tokens];
       const groups = []; let cur = [];
-      // E228: no cut when the next token with phonemes starts with a lowercase letter or a digit (“Stop!” she said,
+      // no cut when the next token with phonemes starts with a lowercase letter or a digit (“Stop!” she said,
       // approx. 5, Yahoo! is) — a skipped cut only makes a chunk longer.
       const nextStartsLower = j => { for (; j < tokens.length; j++) { if (!(tokens[j].phonemes ?? '').trim()) continue; return /^[\p{Ll}\p{Nd}]/u.test(tokens[j].text); } return false; };
       for (let i = 0; i < tokens.length; i++) {
@@ -139,9 +139,9 @@ export class KokoroG2P {
         }
       }
       if (cur.length) groups.push(cur);
-      // E227 fix (run 4): a group with no spoken phonemes ("(??!!).", "..", ":") joins the PREVIOUS group (its
+      // fix: a group with no spoken phonemes ("(??!!).", "..", ":") joins the PREVIOUS group (its
       // whitespace stays on that chunk's last token); at the start of a paragraph it joins the next group.
-      // E228: "spoken" = at least one phoneme character that maps to a Kokoro id and is not punctuation.
+      // "spoken" = at least one phoneme character that maps to a Kokoro id and is not punctuation.
       const spoken = gr => gr.some(t => [...(t.phonemes ?? '')].some(c => KOKORO_VOCAB[c] !== undefined && !/[\s;:,.!?—…"“”()\-]/u.test(c)));
       const merged = []; let carry = [];
       for (const gr of groups) {

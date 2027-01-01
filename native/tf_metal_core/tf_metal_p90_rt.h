@@ -80,7 +80,7 @@ struct Slice { id<MTLBuffer> buf = nil; NSUInteger off = 0; };
 using tfmetal::StepAttnParams;
 using tfmetal::TiledAttnParams;
 
-struct MetalBase {
+struct MetalBase : tfmetal::Room {
     tfmetal::Context ctx;
     tfmetal::MappedWeights weights;
     std::unordered_map<std::string, NSUInteger> offsets;
@@ -138,8 +138,8 @@ struct MetalBase {
         std::string arch = tfmetal::archive_cache_path(archive_name);
         if (!tfmetal::init_context(ctx, combined, arch)) { err = ctx.last_error; return false; }
         if (!tfmetal::mmap_weights(ctx, tfw_s, weights)) { err = ctx.last_error; return false; }
-        dummy = [ctx.device newBufferWithLength:256 options:MTLResourceStorageModeShared];
-        return true;
+        dummy = alloc(256);
+        return has_room(err);
     }
 
     id<MTLComputePipelineState> pso(const char* name) {
@@ -158,15 +158,16 @@ struct MetalBase {
     }
 
     id<MTLBuffer> alloc(size_t bytes) {
-        size_t sz = std::max<size_t>(bytes, 256);
-        return [ctx.device newBufferWithLength:sz options:MTLResourceStorageModeShared];
+        return kept([ctx.device newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModeShared]);
     }
-
+    id<MTLBuffer> alloc_private(size_t bytes) {
+        return kept([ctx.device newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModePrivate]);
+    }
     void ensure_buf(__strong id<MTLBuffer>& buf, size_t& cap, size_t need) {
         if (cap >= need && buf != nil) return;
         size_t sz = std::max<size_t>(need, 256);
-        buf = [ctx.device newBufferWithLength:sz options:MTLResourceStorageModeShared];
-        cap = sz;
+        buf = alloc(sz);
+        cap = buf ? sz : 0;
     }
 
     struct Want { __strong id<MTLBuffer>* buf; size_t bytes; bool host = false; };
@@ -213,8 +214,11 @@ struct MetalBase {
         cb = nil;
     }
 
+    // A pass in which a buffer was refused never reaches the GPU.
     bool finish_pass(std::string& err) {
         end_cenc();
+        if (refused) cb = nil;
+        if (!has_room(err)) return false;
         [cb commit];
         tfmetal::wait_until_done(cb);
         bool bad = tfmetal::cb_failed(cb, err);
@@ -235,6 +239,11 @@ struct MetalBase {
             end_cenc();
             id<MTLCommandBuffer> mine = cb;
             cb = nil;
+            if (refused) {
+                if (before) tfmetal::wait_until_done(before);
+                has_room(err);
+                return -1;
+            }
             [mine commit];
             if (before) {
                 tfmetal::wait_until_done(before);
@@ -321,6 +330,7 @@ struct MetalBase {
         id<MTLBuffer> __strong& w = dw_weights[w_off];
         if (!w) {
             w = alloc((size_t)C * taps * 4);
+            if (!w) return nil; // and the pass will not run
             const float* from = reinterpret_cast<const float*>((const char*)[weights.buf contents] + w_off);
             float* to = (float*)[w contents];
             for (int c = 0; c < C; ++c)

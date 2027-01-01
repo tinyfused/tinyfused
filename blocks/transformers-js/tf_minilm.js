@@ -52,7 +52,8 @@ export async function loadMiniLM(id, spec, opts, onProgress) {
   const backend = backendFor(opts.device);
   if (backend === 'webgpu') {
     const adapter = await globalThis.navigator?.gpu?.requestAdapter({ powerPreference: 'high-performance' });
-    if (!adapter?.features.has('shader-f16')) throw new Error('no compatible WebGPU adapter');
+    if (!adapter) throw new Error('no compatible WebGPU adapter');
+    if (!adapter.features.has('shader-f16')) throw new Error('MiniLM requires the WebGPU shader-f16 feature');
   }
   const bytes = await verifiedBytes(id, opts);
   onProgress?.('onnx/model.onnx', bytes.length, bytes.length);

@@ -64,7 +64,7 @@ export class AutoProcessor extends T.AutoProcessor {
   }
 }
 
-/* WeSpeaker ResNet34-LM (E1086–E1110): AutoModel shadows the re-export; only WESP_IDS load tf_wesp.js (lazily), every
+/* WeSpeaker ResNet34-LM (–): AutoModel shadows the re-export; only WESP_IDS load tf_wesp.js (lazily), every
    other id goes straight to the original AutoModel. tf_wesp.js itself falls back per call (see its header).
    Wave JS-1: VIT_IDS (DINOv2) load tf_vit.js and VAD_IDS (Silero VAD) load tf_vad.js the same way. */
 const WESP_IDS = ['onnx-community/wespeaker-voxceleb-resnet34-LM'];
@@ -158,9 +158,9 @@ export class AutoModelForDepthEstimation extends T.AutoModelForDepthEstimation {
   }
 }
 
-/* 0.4 (reranker, run 149): AutoTokenizer and AutoModelForSequenceClassification shadow the re-export the same way, for
+/* 0.4 (reranker): AutoTokenizer and AutoModelForSequenceClassification shadow the re-export the same way, for
    mixedbread-ai/mxbai-rerank-xsmall-v1 only (its model-card usage); tf_rerank.js (mxbai.js kernels + tf_tok.js memoised
-   tokenizer, E778 / E785 / E786) loads lazily, other ids go straight to the original class. */
+   tokenizer) loads lazily, other ids go straight to the original class. */
 const RERANK_IDS = ['mixedbread-ai/mxbai-rerank-xsmall-v1'];
 const rerankModule = (what, id) => lazy(what, id, 'reranker', () => import('./tf_rerank.js'));
 export class AutoTokenizer extends T.AutoTokenizer {
@@ -171,8 +171,8 @@ export class AutoTokenizer extends T.AutoTokenizer {
     if (m) return m.AutoTokenizer.from_pretrained(id, options);
     const { tinyfused: _tf, opts: o } = tfOptions(options);
     const tok = await T.AutoTokenizer.from_pretrained(id, o);
-    // E806 (run 152): the cross-encoder ids get tf_tok_bert.js (per-chunk memo over the original's own encode; bitwise
-    // on 1274 / 1274 calls, E806a); anything outside its scope still goes to the original _call. Opt out with
+    // the cross-encoder ids get tf_tok_bert.js (per-chunk memo over the original's own encode; bitwise
+    // on 1274 / 1274 calls); anything outside its scope still goes to the original _call. Opt out with
     // { tinyfused: { fastTokenizer: false } }.
     if (CE_IDS.includes(id) && _tf.fastTokenizer !== false && o.revision === undefined && o.subfolder === undefined) {
       // a failed patch leaves the original tokenizer in place and says why (as tf_rerank.js does for its tokenizer)
@@ -182,8 +182,8 @@ export class AutoTokenizer extends T.AutoTokenizer {
     return tok;
   }
 }
-/* 0.5-dev (cross-encoder, run 151): cross-encoder/ms-marco-MiniLM-L6-v2 and its Xenova port → tf_ce.js (msm.js kernels,
-   fp32 original weights, E798 / E800), lazily; its tokenizer gets tf_tok_bert.js (E806, run 152). */
+/* 0.5-dev (cross-encoder): cross-encoder/ms-marco-MiniLM-L6-v2 and its Xenova port → tf_ce.js (msm.js kernels,
+   fp32 original weights), lazily; its tokenizer gets tf_tok_bert.js. */
 const CE_IDS = ['cross-encoder/ms-marco-MiniLM-L6-v2', 'Xenova/ms-marco-MiniLM-L-6-v2'];
 const ceModule = (id) => lazy('AutoModelForSequenceClassification', id, 'cross-encoder', () => import('./tf_ce.js'));
 export class AutoModelForSequenceClassification extends T.AutoModelForSequenceClassification {
@@ -201,7 +201,7 @@ export class AutoModelForSequenceClassification extends T.AutoModelForSequenceCl
   }
 }
 
-/* 0.8-dev (Florence-2, run 281, E1035): Florence2ForConditionalGeneration shadows the re-export for
+/* 0.8-dev (Florence-2): Florence2ForConditionalGeneration shadows the re-export for
    onnx-community/Florence-2-base-ft only; tf_florence.js (DaViT + BART kernels, GPU greedy loop) loads lazily, every
    other id goes straight to the original class. Processor / tokenizer / post_process_generation stay the original's. */
 const CLAP_IDS = ['Xenova/clap-htsat-unfused'];
@@ -225,7 +225,7 @@ export class Florence2ForConditionalGeneration extends T.Florence2ForConditional
   }
 }
 
-/* 0.1 merged package: task 'automatic-speech-recognition' → tf_asr.js (Whisper kernels, E571), imported lazily so that
+/* 0.1 merged package: task 'automatic-speech-recognition' → tf_asr.js (Whisper kernels), imported lazily so that
    embeddings-only users never load the Whisper modules. If that module cannot load, the original pipeline runs. */
 // `model = null` as in the original's signature (its pipeline.length is 1; the node gate B2 compares arities). Every
 // use below treats null and undefined alike (`??`, table lookups), and null is what the original substitutes itself.

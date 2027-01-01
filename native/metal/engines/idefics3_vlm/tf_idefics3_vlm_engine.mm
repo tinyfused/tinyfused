@@ -270,7 +270,7 @@ struct Engine {
 
     bool grow(id<MTLBuffer> __strong& target, size_t bytes, bool shared = false) {
         id<MTLBuffer> fresh = buf(bytes, shared);
-        if (!fresh) { g_last_error = "Metal buffer allocation failed: " + std::to_string(bytes) + " bytes"; return false; }
+        if (!fresh) { g_last_error = "No memory for a buffer of " + std::to_string(bytes) + " bytes"; return false; }
         target = fresh;
         return true;
     }
@@ -310,10 +310,11 @@ struct Engine {
         return true;
     }
 
-    void ensure_tokens(int n) {
-        if (n <= cap_tokens) return;
-        b_tokens = buf((size_t)n * 4, true);
+    bool ensure_tokens(int n) {
+        if (n <= cap_tokens) return true;
+        if (!grow(b_tokens, (size_t)n * 4, true)) return false;
         cap_tokens = n;
+        return true;
     }
 
     bool bind_weights();
@@ -950,7 +951,7 @@ bool Engine::generate(int max_new, int quant, const I3State& init, int steps_per
     if (max_new <= 0) { *n_out = 0; return true; }
     if (last_pos + max_new > max_ctx) { g_last_error = "Prompt + max_new_tokens exceeds the KV-cache capacity"; return false; }
     if (quant == 2) ensure_bf12();
-    ensure_tokens(max_new);
+    if (!ensure_tokens(max_new)) return false;
     I3State* st = state();
     *st = init;
     st->pos = last_pos;
@@ -1099,9 +1100,9 @@ void* tf_idefics3_vlm_create(const char* common_msl, const char* vit_msl, const 
         eng->b_dact = eng->buf((size_t)c.ffn * 4);
         eng->b_logits = eng->buf((size_t)c.vocab * 4, true);
         eng->b_part = eng->buf((size_t)c.heads * eng->max_chunks * 66 * 4);
-        eng->ensure_tokens(256);
-        if (!eng->b_kc || !eng->b_vc || !eng->b_part) {
-            g_last_error = "Failed to allocate the KV cache";
+        if (!eng->b_kc || !eng->b_vc || !eng->b_state || !eng->b_dx || !eng->b_dqkv || !eng->b_dq || !eng->b_dattn ||
+            !eng->b_dact || !eng->b_logits || !eng->b_part || !eng->ensure_tokens(256)) {
+            g_last_error = "No memory for the KV cache";
             delete eng;
             return nullptr;
         }

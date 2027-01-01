@@ -88,16 +88,24 @@ struct AsrExtMetalEngine {
     id<MTLBuffer> b_stem1_w16 = nil, b_stem2_w16 = nil, b_im2col = nil, b_stem_f16 = nil;
     int cap_w_B = 0, cap_w_T = 0, cap_w_Sd = 0, cap_w_logits = 0;
 
-    id<MTLBuffer> alloc_priv(size_t bytes) {
-        return [mb.ctx.device newBufferWithLength:std::max<size_t>(bytes, 256)
-                                          options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> alloc_priv(size_t bytes) { return mb.alloc_private(bytes); }
+
+    // After a call that failed, the next one makes its buffers again.
+    int failed() {
+        cap_B = cap_T = cap_Sd = cap_w_B = cap_w_T = cap_w_Sd = cap_w_logits = 0;
+        mb.drop({ &b_mel, &b_stem, &b_res, &b_xnorm, &b_delta, &b_qkv, &b_attn, &b_mlp_in, &b_mlp_out, &b_glu, &b_dw, &b_ek, &b_ev,
+                  &b_dk, &b_dv, &b_out_pad, &b_out, &b_argmax, &b_mel_raw, &b_enc_f16, &b_ck, &b_cv, &b_dec_ids, &b_dec_mask, &b_out_f16,
+                  &b_sup_mask, &b_bsup_mask, &b_am_pv, &b_am_pi, &b_finished, &b_gen_out, &b_im2col,
+                  &b_stem_f16 });
+        return -1;
     }
 
     // `logits`: rows over the whole vocabulary that the call needs at once. A search looks at the last position of each text
     // only. Room for every position of a text would be 232 MB for each window.
-    void ensure_whisper_bufs(int B, int T_in, int S_dec, int logits) {
+    // false: no memory, see g_last_error.
+    bool ensure_whisper_bufs(int B, int T_in, int S_dec, int logits) {
         int T_enc = (T_in + 2 - 3) / 2 + 1;
-        if (B <= cap_w_B && T_in <= cap_w_T && S_dec <= cap_w_Sd && logits <= cap_w_logits) return;
+        if (B <= cap_w_B && T_in <= cap_w_T && S_dec <= cap_w_Sd && logits <= cap_w_logits) return true;
         int nB = std::max(B, cap_w_B);
         int nT = std::max(T_in, std::max(cap_w_T, 2));
         int nTe = (nT + 2 - 3) / 2 + 1;
@@ -145,6 +153,7 @@ struct AsrExtMetalEngine {
         }
         cap_w_B = nB; cap_w_T = nT; cap_w_Sd = nSd; cap_w_logits = nL;
         (void)T_enc;
+        return mb.has_room(g_last_error);
     }
 
     void w_linear_nt(id<MTLBuffer> A, NSUInteger w_off, id<MTLBuffer> C,
@@ -184,8 +193,9 @@ struct AsrExtMetalEngine {
         }
     }
 
-    void ensure_bufs(int B, int T_in, int S_dec) {
-        if (B <= cap_B && T_in <= cap_T && S_dec <= cap_Sd) return;
+    // false: no memory, see g_last_error.
+    bool ensure_bufs(int B, int T_in, int S_dec) {
+        if (B <= cap_B && T_in <= cap_T && S_dec <= cap_Sd) return true;
         int nB = std::max(B, cap_B), nT = std::max(T_in, cap_T), nSd = std::max(S_dec, std::max(cap_Sd, 1));
         int max_D = std::max(enc_d, dec_d), max_M = nB * std::max(nT, nSd);
         int max_qkv = std::max(3 * enc_d, (dec_heads + 2 * dec_kv_heads) * dec_head_dim);
@@ -212,6 +222,7 @@ struct AsrExtMetalEngine {
         b_out     = mb.alloc((size_t)max_M * max_V * 4);
         b_argmax  = mb.alloc((size_t)max_M * 4);
         cap_B = nB; cap_T = nT; cap_Sd = nSd;
+        return mb.has_room(g_last_error);
     }
 
     // Self-attention of an encoder layer, from b_qkv to b_attn. add_bias: the product left out the bias of Q, K and V.
@@ -450,7 +461,7 @@ struct AsrExtMetalEngine {
     int forward_ctc(const float* mel, int B, int T_in, float* logits, int* ids, int* out_T, double* out_ms) {
         @autoreleasepool {
             auto t0 = std::chrono::steady_clock::now();
-            ensure_bufs(B, T_in, 1);
+            if (!ensure_bufs(B, T_in, 1)) return failed();
             std::memcpy(b_mel.contents, mel, (size_t)B * T_in * n_mels * 4);
             mb.begin_pass();
             int T = run_audio_encoder(B, T_in), M = B * T;
@@ -470,7 +481,7 @@ struct AsrExtMetalEngine {
                 [e setBytes:&cp length:sizeof(cp) atIndex:2];
                 mb.disp_groups(p_ctc_argmax, M, 1, 1, 256);
             }
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             if (logits) std::memcpy(logits, b_out.contents, (size_t)M * vocab_size * 4);
             if (ids) std::memcpy(ids, b_argmax.contents, (size_t)M * 4);
             if (out_T) *out_T = T;
@@ -484,7 +495,7 @@ struct AsrExtMetalEngine {
             auto t0 = std::chrono::steady_clock::now();
             int T_enc = (T_in + 2 - 3) / 2 + 1;
             int S_aud = (T_enc + stack_k - 1) / stack_k;
-            ensure_bufs(B, T_in, S_aud + 4);
+            if (!ensure_bufs(B, T_in, S_aud + 4)) return failed();
             std::memcpy(b_mel.contents, mel, (size_t)B * T_in * n_mels * 4);
             mb.begin_pass();
             int T = run_audio_encoder(B, T_in);
@@ -577,7 +588,7 @@ struct AsrExtMetalEngine {
                 [e setBuffer:b_out offset:0 atIndex:2]; [e setBytes:&sp length:sizeof(sp) atIndex:3];
                 mb.disp_threads_2d(p_slice_bias, dec_vocab_size, M);
             }
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             std::memcpy(logits, b_out.contents, (size_t)M * dec_vocab_size * 4);
             if (out_S) *out_S = S_aud;
             if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -812,7 +823,7 @@ struct AsrExtMetalEngine {
     {
         @autoreleasepool {
             auto t0 = std::chrono::steady_clock::now();
-            ensure_whisper_bufs(B, T_in, 1, B);
+            if (!ensure_whisper_bufs(B, T_in, 1, B)) return failed();
             std::memcpy(b_mel_raw.contents, mel_ncl, (size_t)B * n_mels * T_in * (mel_is_f16 ? 2 : 4));
             mb.begin_pass();
             {
@@ -824,7 +835,7 @@ struct AsrExtMetalEngine {
                 mb.disp_threads_2d(p_mel_ncl, n_mels, B * T_in);
             }
             int T = run_audio_encoder(B, T_in);
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             if (out_is_f16) std::memcpy(out_enc, b_xnorm.contents, (size_t)B * T * enc_d * 2);
             else std::memcpy(out_enc, b_res.contents, (size_t)B * T * enc_d * 4);
             if (out_T) *out_T = T;
@@ -843,7 +854,7 @@ struct AsrExtMetalEngine {
             auto t0 = std::chrono::steady_clock::now();
             int T_enc = enc_in ? T_in : ((T_in + 2 - 3) / 2 + 1);
             int cap_T_arg = enc_in ? (T_in * 2) : T_in;
-            ensure_whisper_bufs(B, cap_T_arg, S_dec, want_logits ? B * S_dec : 1);
+            if (!ensure_whisper_bufs(B, cap_T_arg, S_dec, want_logits ? B * S_dec : 1)) return failed();
             if (enc_in) {
                 if (enc_in_is_f16) {
                     std::memcpy(b_enc_f16.contents, enc_in, (size_t)B * T_enc * enc_d * 2);
@@ -885,7 +896,7 @@ struct AsrExtMetalEngine {
             }
             precompute_whisper_cross_kv(B, T_enc);
             run_whisper_decoder_steps(B, T_enc, S_dec, 0, has_dm, want_logits != 0, out_is_f16 != 0);
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
 
             if (want_logits) {
                 if (out_is_f16) std::memcpy(out_main, b_out_f16.contents, (size_t)B * S_dec * dec_vocab_size * 2);
@@ -919,7 +930,7 @@ struct AsrExtMetalEngine {
         @autoreleasepool {
             auto t0 = std::chrono::steady_clock::now();
             int total_steps = prompt_len + max_new_tokens;
-            ensure_whisper_bufs(B, T_in, total_steps, B);
+            if (!ensure_whisper_bufs(B, T_in, total_steps, B)) return failed();
             std::memcpy(b_mel_raw.contents, mel_ncl, (size_t)B * n_mels * T_in * (mel_is_f16 ? 2 : 4));
             std::memset(b_sup_mask.contents, 0, (size_t)dec_vocab_size);
             std::memset(b_bsup_mask.contents, 0, (size_t)dec_vocab_size);
@@ -972,7 +983,7 @@ struct AsrExtMetalEngine {
                 [e setBytes:&sup length:sizeof(sup) atIndex:4];
                 mb.disp_threads_1d(p_step_upd, B, 32);
             }, [&] { return std::all_of(p_fin, p_fin + B, [](int f) { return f != 0; }); }, g_last_error);
-            if (done_steps < 0) return -1;
+            if (done_steps < 0) return failed();
             int gen_len = prompt_len + done_steps;
             std::vector<int> row_fin((size_t)B, 0);
             for (int step = 0; step < done_steps; ++step) {
@@ -997,7 +1008,7 @@ struct AsrExtMetalEngine {
     {
         @autoreleasepool {
             auto t0 = std::chrono::steady_clock::now();
-            ensure_whisper_bufs(B, T_in, 1, B);
+            if (!ensure_whisper_bufs(B, T_in, 1, B)) return failed();
             std::memcpy(b_mel_raw.contents, mel_ncl, (size_t)B * n_mels * T_in * (mel_is_f16 ? 2 : 4));
             mb.begin_pass();
             {
@@ -1029,7 +1040,7 @@ struct AsrExtMetalEngine {
                 [e setBytes:&sp length:sizeof(sp) atIndex:3];
                 mb.disp_threads_2d(p_slice_out, num_labels, B);
             }
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             if (out_is_f16) std::memcpy(out_logits, b_out_f16.contents, (size_t)B * num_labels * 2);
             else std::memcpy(out_logits, b_out.contents, (size_t)B * num_labels * 4);
             if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -1197,6 +1208,7 @@ void* tf_asr_ext_create(const char* shader_path, const char* tfw_path) {
                 const float* src = reinterpret_cast<const float*>(
                     static_cast<const uint8_t*>(m.weights.buf.contents) + w_off);
                 id<MTLBuffer> buf = m.alloc((size_t)C_out * 3 * C_in * 2);
+                if (!buf) return nil;
                 uint16_t* dst = static_cast<uint16_t*>(buf.contents);
                 for (int co = 0; co < C_out; ++co) {
                     for (int k = 0; k < 3; ++k) {
@@ -1210,6 +1222,7 @@ void* tf_asr_ext_create(const char* shader_path, const char* tfw_path) {
             };
             eng->b_stem1_w16 = pack_conv_w(eng->stem1_w, eng->enc_d, eng->n_mels);
             eng->b_stem2_w16 = pack_conv_w(eng->stem2_w, eng->enc_d, eng->enc_d);
+            if (!m.has_room(g_last_error)) { delete eng; return nullptr; }
         }
         return (void*)eng;
     }

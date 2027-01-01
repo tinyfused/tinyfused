@@ -536,6 +536,7 @@ def compare(
 
 
 _DECISIONS = ("logit", "score", "prob")
+_SAME_PIXELS = 0.99
 
 
 def _same_decision(name: str, left: Any, right: Any, unnamed: bool) -> bool | None:
@@ -543,14 +544,17 @@ def _same_decision(name: str, left: Any, right: Any, unnamed: bool) -> bool | No
 
     An array is one if its name says so, or if it has no name and is not a later item of a tuple. Each row has to
     have the same best place, what comes after it can differ. A column of single scores has to have the same best
-    row and the same signs. A map with four axes or more only has to meet the numeric limits, because near a border
-    any rounding moves a pixel.
+    row and the same signs. In a map with four axes, the classes are the second one. There a few pixels may differ,
+    because near a border any rounding moves them.
     """
     import numpy as np
 
     scores = any(word in name.lower() for word in _DECISIONS)
-    if left.size == 0 or left.ndim == 0 or left.ndim > 3 or not (scores or (unnamed and not name)):
+    if left.size == 0 or left.ndim == 0 or left.ndim > 4 or not (scores or (unnamed and not name)):
         return None
+    if left.ndim == 4:
+        same = left.argmax(1) == right.argmax(1) if left.shape[1] > 1 else (left > 0) == (right > 0)
+        return bool(same.mean() >= _SAME_PIXELS)
     if left.shape[-1] > 1:
         return bool(np.array_equal(left.argmax(-1), right.argmax(-1)))
     return bool(left.argmax() == right.argmax() and np.array_equal(left > 0, right > 0))
@@ -831,11 +835,17 @@ class Shadow:
         self._lock = threading.Lock()
 
     def enabled(self) -> bool:
-        """Return whether verification is on for this process right now."""
-        return self._budget() > 0
+        """Return whether verification is on for this process right now. It is off for a value that is not valid."""
+        try:
+            return self._budget() > 0
+        except ValueError:
+            return False
 
     def _claim(self, engine: str) -> int | None:
-        limit = self._budget()
+        try:
+            limit = self._budget()
+        except ValueError:  # as in enabled(), for a value set while the engine ran
+            return None
         with self._lock:
             used = self._used.get(engine, 0)
             if used >= limit:

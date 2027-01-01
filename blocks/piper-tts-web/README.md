@@ -3,6 +3,8 @@
 Piper text to speech in the browser with WebGPU kernels and the API of
 [`@mintplex-labs/piper-tts-web`](https://github.com/Mintplex-Labs/piper-tts-web) 1.0.5.
 
+[Install from source](../../docs/from-source.md#other-javascript-packages). For a published release, use npm.
+
 ```sh
 npm install --save-exact @mintplex-labs/piper-tts-web@1.0.5 onnxruntime-web@1.18.0 @tinyfused/piper-tts-web
 ```
@@ -13,7 +15,7 @@ import * as tts from '@tinyfused/piper-tts-web'; // instead of '@mintplex-labs/p
 const session = await tts.TtsSession.create({ voiceId: 'en_US-ljspeech-medium' });
 const wav = await session.predict('The last train leaves at nine.'); // a WAV Blob
 
-session.tinyfused.accelerated; // true when the kernels run; otherwise see session.tinyfused.reason
+console.log(session.tinyfused?.calls, session.tinyfused?.reason)
 ```
 
 ## Speed

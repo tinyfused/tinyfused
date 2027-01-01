@@ -15,7 +15,7 @@
 //  - weights f32 (= the ONNX file), f16 or i8 (WT), always f32 accumulate. tanh/exp arguments clamped (Metal NaN).
 export const C2 = { D_ENC: 1024, H: 640, VOCAB: 8193, NDUR: 5, NOUT: 8198, NOUTP: 8200, BLANK: 8192, MAX_SYM: 10, MAX_TOK: 4096, MAX_T: 1024 };
 C2.JWG = Math.ceil(C2.NOUTP / 4 / 32);
-/* E879 (v2 dev): vocabulary incl. blank (v3 8193, v2 1025) → derived sizes. Kernel sources read C2 when generated, so
+/* vocabulary incl. blank (v3 8193, v2 1025) → derived sizes. Kernel sources read C2 when generated, so
    call this before GpuDecoder.create builds its pipelines (one model per page / device). v3 values are unchanged. */
 export function setVocab(V) {
   C2.VOCAB = V; C2.BLANK = V - 1; C2.NOUT = V + C2.NDUR; C2.NOUTP = Math.ceil(C2.NOUT / 8) * 8; C2.JWG = Math.ceil(C2.NOUTP / 4 / 32);

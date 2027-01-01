@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from functools import wraps
 from typing import Any, Callable, Protocol, TypeVar
 
+from ._model_watch import LoadedWeights
 from ._speech import SpeechHooks
 
 # SDK forward invokes the patched token entry on the same instance.
@@ -246,6 +247,9 @@ class KokoroHook:
         check = getattr(native, "first_calls", None)
         if check is not None and check.failed:
             return str(check.failed)
+        same = getattr(native, "same_weights", None)
+        if same is not None and not same(model):
+            return "weights changed after loading"
         if self._device_mismatch(model):
             return "model moved off native device"
         if getattr(model, "training", False):
@@ -346,6 +350,8 @@ class KokoroHook:
                     owner, name, self._counted(status, _stock_method(owner, name))
                 )
             return
+        if callable(getattr(model, "parameters", None)):
+            native.same_weights = LoadedWeights(model).same
         status.update(accelerated=True, path="tinyfused", device=native.device_name)
         if getattr(native, "first_calls", None) is not None:
             status["uncompared_card"] = native.device_name

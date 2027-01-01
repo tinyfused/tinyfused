@@ -40,7 +40,16 @@ struct DetrExtMetalEngine {
     id<MTLBuffer> b_offs = nil, b_aw = nil, b_cls = nil, b_box = nil;
     size_t cap_q = 0, cap_m = 0, cap_t = 0;
 
-    void ensure_bufs(int B, int Q, int S_mem, int S_txt) {
+    // After a call that failed, the next one makes its buffers again.
+    int failed() {
+        cap_q = cap_m = cap_t = 0;
+        mb.drop({ &b_q_state, &b_mem, &b_mem_f16, &b_txt_f32, &b_txt_f16, &b_ref_pts, &b_val_proj, &b_x16, &b_tmp, &b_qkv, &b_q, &b_k,
+                  &b_v, &b_ao, &b_offs, &b_aw, &b_cls, &b_box });
+        return -1;
+    }
+
+    // false: no memory, see g_last_error.
+    bool ensure_bufs(int B, int Q, int S_mem, int S_txt) {
         int D = d_model, LP = num_levels * num_points;
         int off_pad = ((num_heads * LP * 2 + 7) / 8) * 8, aw_pad = ((num_heads * LP + 7) / 8) * 8;
         size_t nq = (size_t)B * Q, nm = (size_t)B * std::max(S_mem, 1), nt = (size_t)B * std::max(S_txt, 1);
@@ -56,10 +65,11 @@ struct DetrExtMetalEngine {
         size_t mk = std::max({nm, nq, nt});
         if (cap_m < mk) {
             cap_m = mk;
-            b_mem = mb.alloc(nm * D * 4); b_mem_f16 = mb.alloc(nm * D * 2); b_val_proj = mb.alloc(nm * D * 4);
+            b_mem = mb.alloc(mk * D * 4); b_mem_f16 = mb.alloc(mk * D * 2); b_val_proj = mb.alloc(mk * D * 4);
             b_k = mb.alloc(mk * D * 2); b_v = mb.alloc(mk * D * 2);
         }
         if (cap_t < nt) { cap_t = nt; b_txt_f32 = mb.alloc(nt * D * 4); b_txt_f16 = mb.alloc(nt * D * 2); }
+        return mb.has_room(g_last_error);
     }
 
     int forward(const float* queries, const float* memory, const float* ref_pts, const float* text_feat,
@@ -68,7 +78,7 @@ struct DetrExtMetalEngine {
     {
         @autoreleasepool {
             auto t0 = std::chrono::steady_clock::now();
-            ensure_bufs(B, Q, S_mem, S_txt);
+            if (!ensure_bufs(B, Q, S_mem, S_txt)) return failed();
             int D = d_model, Mq = B * Q, Mm = B * S_mem, H = num_heads, Dh = D / H;
             float sc = 1.0f / std::sqrt((float)Dh);
             int tpg = (D >= 512) ? 256 : 128;
@@ -283,7 +293,7 @@ struct DetrExtMetalEngine {
                 mb.disp_threads_2d(p_bias_act_res, 4, Mq);
             }
 
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             std::memcpy(out_cls, [b_cls contents], (size_t)Mq * num_classes * 4);
             std::memcpy(out_box, [b_box contents], (size_t)Mq * 4 * 4);
             if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

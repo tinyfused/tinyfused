@@ -387,7 +387,7 @@ export class G2P {
     // spacy.training.Alignment.from_strings(tokens, [t.text for t in doc]) approximated by character overlap on the
     // lowercased, whitespace-free strings; then misaki's loop over np.where(align.y2x.data == k) — bug-for-bug: the
     // position in the FLATTENED y2x data is used as the token index (equal to the token index unless a spaCy
-    // whitespace token maps to no x token). Not covered by the goldens (no link markup in them): E224 checks it.
+    // whitespace token maps to no x token). Not covered by the goldens (no link markup in them): checks it.
     const charsOf = arr => { const m = []; arr.forEach((s, i) => { for (const c of lower(s)) if (!isspaceCh(c)) m.push(i); }); return m; };
     const ca = charsOf(tokens), cb = charsOf(mt.map(t => t.text));
     if (ca.length !== cb.length) { this.lastWarning = 'markdown features ignored: alignment strings differ'; return mt; } // Python raises here
@@ -500,7 +500,7 @@ export class G2P {
           if (t2.phonemes === null) {
             if (cps(t2.text).every(c => SUBTOKEN_JUNKS.has(c))) { t2.phonemes = ''; t2.rating = 3; }
             else if (this.fallback !== null) {
-              // 'run' = Python / Swift (whole merged run to the fallback); 'piece' (E222) = only the missed piece,
+              // 'run' = Python / Swift (whole merged run to the fallback); 'piece' = only the missed piece,
               // the lexicon's pieces ('s, known halves) keep their phonemes, then resolveTokens as in exact mode
               if (this.fallbackMode === 'piece') { [t2.phonemes, t2.rating] = this.fallback.call(t2); t2._fb = true; }
               else { shouldFallback = true; break; }
@@ -514,7 +514,7 @@ export class G2P {
         [w[0].phonemes, w[0].rating] = this.fallback.call(t);
         for (let j = 1; j < w.length; j++) { w[j].phonemes = ''; w[j].rating = w[0].rating; }
       } else {
-        // piece mode (E224): a clitic 's after a fallback stem takes misaki's own suffix rule (_s: s / ᵻz / z by the
+        // piece mode: a clitic 's after a fallback stem takes misaki's own suffix rule (_s: s / ᵻz / z by the
         // stem's last phoneme) instead of the lone "'s" lookup, as stemS does for lexicon stems
         // subtokenize splits "'s" into "'" + "s" (seen in probe_debug), so the run is [stem, ', s] (or [stem, 's])
         for (let j = 0; j < w.length - 1; j++) {

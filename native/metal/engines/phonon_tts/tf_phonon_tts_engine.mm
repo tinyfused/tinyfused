@@ -834,7 +834,7 @@ static bool build_bf12(Engine& g) {
         mats[i]->pool = (int)i;
     }
     if (!tfmetal::pack_bf12_pool(g.ctx, g.pso_pack, g.weights.buf, specs, tfmetal::Bf12Policy::Rounded, g.pool)) {
-        g_last_error = "BF12 weight packing failed: " + g.ctx.last_error;
+        g_last_error = "No memory for the BF12 weights";
         return false;
     }
     g.bf12_mats = 0;

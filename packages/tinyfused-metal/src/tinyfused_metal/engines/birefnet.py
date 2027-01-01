@@ -170,8 +170,11 @@ class StandaloneBiRefNet(NativeCalls):
             None,
         )
         if rc != 0:
-            raise RuntimeError("tf_bf_forward_nchw failed")
+            raise RuntimeError(f"tf_bf_forward_nchw failed: {self._why()}")
         return self._logits.copy().reshape(1, 1, 1024, 1024)
+
+    def _why(self) -> str:
+        return str(self.lib.tf_bf_last_error().decode(errors="replace"))
 
     @native_call
     def predict_mask(self, img: Image.Image, lpc: Optional[int] = None) -> Image.Image:
@@ -187,7 +190,7 @@ class StandaloneBiRefNet(NativeCalls):
             ctypes.byref(ms),
         )
         if rc != 0:
-            raise RuntimeError("tf_bf_run_u8_to_mask_u8 failed")
+            raise RuntimeError(f"tf_bf_run_u8_to_mask_u8 failed: {self._why()}")
         self.last_gpu_ms = ms.value
         return mask_u8_to_pil(self._mask1024.copy(), img.size)
 
@@ -219,14 +222,11 @@ def _make_predict(original: Any) -> Any:
             if not inner.active():
                 # not a gate: disabled
                 return original(inner.stock(), img, *args, **kwargs)
-            return [
-                run_accelerated(
-                    inner.record,
-                    "rembg birefnet predict",
-                    inner.engine.predict_mask,
-                    img,
-                )
-            ]
+            return _dropin.or_original(
+                inner.record,
+                lambda: [run_accelerated(inner.record, "rembg birefnet predict", inner.engine.predict_mask, img)],
+                lambda: original(inner.stock(), img, *args, **kwargs),
+            )
         # not a gate: not a tinyfused session
         return original(self, img, *args, **kwargs)
 

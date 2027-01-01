@@ -50,9 +50,11 @@ def newer(distribution: str, found: str | None, versions: Iterable[str]) -> bool
         return False
     try:  # Transformers brings it. Without it a version has no order, and the original runs.
         from packaging.version import InvalidVersion, Version
-
+    except ImportError:
+        return False
+    try:
         key = Version(Version(found).public)
-    except (ImportError, InvalidVersion):
+    except InvalidVersion:
         return False
     known = {
         *tested_releases().get(distribution, ()),
@@ -144,7 +146,7 @@ class Trial:
     def __init__(self, release: str, name: str, chooses: bool = True) -> None:
         self.release, self.name, self._chooses = release, name, chooses
         self._lock = RLock()
-        self._equal = self._unclear = self._largest = 0
+        self._equal = self.unclear = self._largest = 0
         self._comparing = False
         self.refused: str | None = None
 
@@ -212,8 +214,8 @@ class Trial:
         expected = original()  # raises for a call that is wrong for both
         if failure is None and moved:
             with self._lock:
-                self._unclear += 1
-            if self._unclear < CALLS:
+                self.unclear += 1
+            if self.unclear < CALLS:
                 return expected
             failure = "ran while random numbers were drawn, so its answers cannot be compared"
         elif failure is None:
@@ -368,6 +370,11 @@ def replayable(args: tuple[Any, ...], kwargs: Mapping[str, Any], owners: tuple[s
     return not (any((one, name) in ONCE for one in owners) or _once_only(args) or _once_only(kwargs))
 
 
+def without_owner(args: tuple[Any, ...], method: Any) -> tuple[Any, ...]:
+    """Leave out the object of a method that is replaced on its class. A pipeline can be called, but the call does not use it up."""
+    return args[1:] if args and hasattr(type(args[0]), getattr(method, "__name__", "")) else args
+
+
 def watched(upstream: str = "transformers") -> bool:
     """Whether shortcuts around the methods of ``upstream`` that get compared stay off.
 
@@ -376,4 +383,4 @@ def watched(upstream: str = "transformers") -> bool:
     return any(name == upstream for _, name in list(RELEASES)) or _verify.SHADOW.enabled()
 
 
-__all__ = ["CALLS", "INSIDE", "RELEASES", "UNTESTED", "Trial", "admit", "forget", "keep", "newer", "padding", "replayable", "size", "trial", "usable", "watched"]
+__all__ = ["CALLS", "INSIDE", "RELEASES", "UNTESTED", "Trial", "admit", "forget", "keep", "newer", "padding", "replayable", "size", "trial", "usable", "watched", "without_owner"]

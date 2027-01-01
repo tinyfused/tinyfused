@@ -262,6 +262,7 @@
     "gpu.js",
     "kernel.js",
     "README.md",
+    "DETAILS.md",
     "LICENSE"
   ],
   "scripts": {

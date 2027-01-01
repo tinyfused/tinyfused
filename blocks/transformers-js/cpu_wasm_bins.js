@@ -1,6 +1,6 @@
 // tinyfused (MIT): WebAssembly modules of the CPU embedder path, assembled once by wabt 1.0.36 from fwd4_wat.js /
 // SPDX-License-Identifier: MIT
-// fwd6_wat.js (E920, web/emb-wasm-bake-r1); sha-256 checked at load (embedder_wasm_v3.js BAKED_SHA). Generated file.
+// fwd6_wat.js (web/emb-wasm-bake-r1); sha-256 checked at load (embedder_wasm_v3.js BAKED_SHA). Generated file.
 export const BINS = {
 // wabt 1.0.36, forwardWat(760, false, false, false), toBinary({})
 'D384-p760-big0-fma0-sh0': `

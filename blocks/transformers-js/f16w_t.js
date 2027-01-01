@@ -1,9 +1,9 @@
-// f16w_t.js — the published *_fp16.onnx files for templated Whisper members (E493 / E494).
+// f16w_t.js — the published *_fp16.onnx files for templated Whisper members.
 // SPDX-License-Identifier: MIT
-// E493: every fp32 weight of whisper-base / base.en is exact in f16; the fp16 files hold f16(fp32) except where the fp32
-// weight is ±2^-24 (stored as ±2^-23 by the converter: base 77 + 179, base.en 336 + 6,618 positions). E493b: genuine
+// every fp32 weight of whisper-base / base.en is exact in f16; the fp16 files hold f16(fp32) except where the fp32
+// weight is ±2^-24 (stored as ±2^-23 by the converter: base 77 + 179, base.en 336 + 6,618 positions). genuine
 // ±2^-23 weights also exist, so no rule can undo the quirk without position lists. This loader uses the files AS
-// PUBLISHED (no patch): those weights read 2^-24 (≈ 6e-8) larger in magnitude than fp32. The gate (E494) decides —
+// PUBLISHED (no patch): those weights read 2^-24 (≈ 6e-8) larger in magnitude than fp32. The gate decides —
 // texts must equal the fp32 path's hashes; if not, this file is not used.
 // Graph constants in the fp16 files are f16 → taken from a table by name pattern (q scale 64^-0.5 for DH 64; LN eps
 // f32(1e-5)); any other constant name throws (the loader then falls back to the fp32 files).
@@ -33,5 +33,5 @@ export async function loadF16T(model, get, { loadEnc, loadDec }) {
   if (e16.byteLength !== P.enc || d16.byteLength !== P.dec) throw new Error(`f16 file sizes ${e16.byteLength} / ${d16.byteLength} differ from the pinned files`);
   let encW, decW;
   F16.hook = hookT(); try { encW = loadEnc(e16); decW = loadDec(d16); } finally { F16.hook = null; }
-  return { encW, decW, rev: P.rev, weightsInfo: { weights: 'f16', rev: P.rev, bytes: e16.byteLength + d16.byteLength, patch: 'none (E493b)' } };
+  return { encW, decW, rev: P.rev, weightsInfo: { weights: 'f16', rev: P.rev, bytes: e16.byteLength + d16.byteLength, patch: 'none' } };
 }

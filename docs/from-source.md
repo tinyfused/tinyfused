@@ -45,27 +45,43 @@ python -m pip check
 python -m tinyfused doctor
 ```
 
-Check the backend and device in the report. Install your usual model library in the same environment, then add `import tinyfused.auto` before its imports. [Check which calls ran on the GPU](getting-started.md#2-know-when-a-call-is-accelerated).
+Check the backend and device in the report. Add `import tinyfused.auto` before your model imports or [run MiniLM in Python](getting-started.md#python).
 
 ## JavaScript
 
-Use Node.js 24 and npm. From the repository root, build the loader and the adapter for your app. For Transformers.js run the following commands.
+Use Node.js 24 and npm. From the repository root, build the adapter for your browser app.
 
 ```sh
 mkdir -p build
 out="$(mktemp -d "$PWD/build/npm.XXXXXXXX")"
-(cd packages/tinyfused-js && npm pack --pack-destination "$out")
 (cd blocks/transformers-js && npm pack --pack-destination "$out")
 ```
 
-In the same shell, switch to your app directory and install the archives alongside the original library.
+In the same shell, switch to your app directory and install the archive alongside Transformers.js.
+Keep the archive in place for future installs.
 
 ```sh
-npm install --save-exact "$out"/tinyfused-[0-9]*.tgz \
-  "$out"/tinyfused-transformers-*.tgz @huggingface/transformers@4.4.0
+npm install --save-exact "$out"/tinyfused-transformers-*.tgz @huggingface/transformers@4.4.0
 ```
 
-Keep these files in place for future installs. Start Node with `node --import tinyfused/auto app.mjs` or [configure your bundler](../packages/tinyfused-js/README.md#setup).
+[Run the WebGPU example](../blocks/transformers-js/README.md) using the adapter import.
+
+### Node.js
+
+To keep your original imports in Node or with a [bundler plugin](../packages/tinyfused-js/README.md#setup),
+install the adapter above and add the loader. In the same shell, return to the repository root.
+
+```sh
+(cd packages/tinyfused-js && npm pack --pack-destination "$out")
+```
+
+Run the following command in your app directory.
+
+```sh
+npm install --save-exact "$out"/tinyfused-[0-9]*.tgz
+```
+
+[Try MiniLM on Node CPU](getting-started.md#wasm-in-node) with WASM enabled explicitly.
 
 ### Other JavaScript packages
 

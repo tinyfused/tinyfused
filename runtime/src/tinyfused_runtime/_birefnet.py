@@ -136,11 +136,15 @@ class InnerSession:
                 "unsupported ORT call",
                 *args,
             )
-        return [
-            backend.run_accelerated(
-                self.record,
-                "rembg birefnet session run",
-                self.engine.forward_nchw,
-                input_feed[_Input.name],
-            )
-        ]
+        return backend.or_original(
+            self.record,
+            lambda: [
+                backend.run_accelerated(
+                    self.record,
+                    "rembg birefnet session run",
+                    self.engine.forward_nchw,
+                    input_feed[_Input.name],
+                )
+            ],
+            lambda: self.stock().inner_session.run(*args),
+        )

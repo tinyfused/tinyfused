@@ -1,5 +1,5 @@
 // ref.js (tiny build) — the weight map only, copied verbatim from the lab's Moonshine ref.js (MIT) (weightMap; the
-// plain-JS reference forward is not needed here: the tiny gate compares against stock ORT fp32, E436 / E437).
+// plain-JS reference forward is not needed here: the tiny gate compares against stock ORT fp32).
 // Weights are located by GRAPH STRUCTURE (MatMul node name → its initializer; the Add after it → bias).
 // SPDX-License-Identifier: MIT
 import { listGraph, readInitializers } from './moont_onnx_tap.js';

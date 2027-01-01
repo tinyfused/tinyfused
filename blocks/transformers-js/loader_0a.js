@@ -1,6 +1,6 @@
-// loader_0a.js (0a dev, E236): cold-start variants of the r3 loader. GpuEmbedder.create / kernels UNCHANGED (cmp-
+// loader_0a.js (0a dev): cold-start variants of the r3 loader. GpuEmbedder.create / kernels UNCHANGED (cmp-
 // identical copies). Options: weights 'fp16' (shipped file) | 'u8' (Xenova model_uint8.onnx, per-tensor uint8,
-// dequantised (q − zp)·s → f16 through a 256-entry LUT per tensor = the E234 arithmetic, re-encoded as a synthetic fp16
+// dequantised (q − zp)·s → f16 through a 256-entry LUT per tensor = the arithmetic, re-encoded as a synthetic fp16
 // ONNX for create()); tok 'tjs' (AutoTokenizer.from_pretrained, as shipped) | 'direct' (tokenizer.json +
 // tokenizer_config.json fetched at the pinned revision in parallel, class from tokenizer_config.tokenizer_class).
 // Always "reordered": tokenizer path ‖ weights path (shipped awaits the tokenizer after the weights).
@@ -8,7 +8,7 @@
 import { GpuEmbedder, MODELS } from './emb_gpu.js';
 import { CONFIGS } from './config.js';
 import { ownDevice } from './tf_status.js';
-export const TRANSFORMERS_JS = '@huggingface/transformers';   // 0.4.0-rc.3 (run 158, E856): dependency alias, not the CDN
+export const TRANSFORMERS_JS = '@huggingface/transformers';   // dependency alias, not the CDN
 
 function varintAt(u8, p) { let r = 0, s = 0, b; do { b = u8[p++]; r += (b & 0x7f) * 2 ** s; s += 7; } while (b & 0x80); return [r, p]; }
 function* fields(u8) { let p = 0; while (p < u8.length) { let key; [key, p] = varintAt(u8, p); const f = Math.floor(key / 8), w = key & 7;
@@ -66,7 +66,7 @@ export function dequantU8(Q, model) {
   });
 }
 
-// E257: q4f16 file (MatMulNBits bits 4, block 32, no zero-point input → zp 8; B_Q4 [N, K/32, 16] u8, low nibble =
+// q4f16 file (MatMulNBits bits 4, block 32, no zero-point input → zp 8; B_Q4 [N, K/32, 16] u8, low nibble =
 // even k; scales f16 [N · K/32]) → [K, N] f16 as the fp16 file's MatMul B; float tensors already f16 (raw copy).
 export function dequantQ4(Q, model) {
   const f16 = new Float16Array(1);
@@ -88,13 +88,13 @@ export function dequantQ4(Q, model) {
   });
 }
 
-// E258b byte layout of Xenova/multilingual-e5-small @761b726d (measured in e258g / e258b; scale = f32 0x3c2ccccd)
+// byte layout of Xenova/multilingual-e5-small @761b726d (measured in e258g / e258b; scale = f32 0x3c2ccccd)
 export const E5T8 = { rev: '761b726dd34fb83930e26aab4e9ac3899aa1fa78', fpSize: 235336732, fpTab: 235247, fpTabLen: 192028416, q8Size: 118308185, q8Tab: 566447, scale: new Float32Array(new Uint32Array([0x3c2ccccd]).buffer)[0], zp: 127 };
-// E259 layout of Xenova/bge-small-en-v1.5 @ea104dac; scale / zp: filled from e259c's log (null = not yet baked)
+// layout of Xenova/bge-small-en-v1.5 @ea104dac; scale / zp: filled from e259c's log (null = not yet baked)
 export const T8_LAYOUT = { 'multilingual-e5-small': E5T8,
   'bge-small-en-v1.5': { rev: 'ea104dacec62c0de699686887e3f920caeb4f3e3', fpSize: 66749212, fpTab: 235247, fpTabLen: 23440896, q8Size: 34014426, q8Tab: 566448, scale: new Float32Array(new Uint32Array([0x3c393939]).buffer)[0], zp: 128 } };
 
-// E263: same arithmetic as dequantQ4 (f16((q − 8)·s), s = the block's f16 scale), restructured: one 16-entry f16
+// same arithmetic as dequantQ4 (f16((q − 8)·s), s = the block's f16 scale), restructured: one 16-entry f16
 // table per (n, block) (16 conversions instead of 32), block-outer loop so the 32 output rows of a block stay cached.
 export function dequantQ4fast(Q, model) {
   const f16 = new Float16Array(16), tb = new Uint16Array(f16.buffer);
@@ -133,7 +133,7 @@ export async function loadEmbedder0a({ model: modelId = 'all-MiniLM-L6-v2', weig
   return ownDevice(adapter, { requiredFeatures: ['shader-f16', 'subgroups', ...(mma ? ['chromium-experimental-subgroup-matrix'] : [])],
     requiredLimits: { maxStorageBufferBindingSize: L.maxStorageBufferBindingSize, maxBufferSize: L.maxBufferSize, maxComputeWorkgroupStorageSize: L.maxComputeWorkgroupStorageSize } }, async (device) => {
     const info = { tokClass: null, cache_hits: 0, cache_misses: 0 };
-    // E264: persistent store (Cache API, like tjs's 'transformers-cache'); keys = pinned-revision URL (+ ?tf_range=a-b for
+    // persistent store (Cache API, like tjs's 'transformers-cache'); keys = pinned-revision URL (+ ?tf_range=a-b for
     // range parts); 206 bodies are re-wrapped as 200 Responses; writes are deferred until the model is ready (off the
     // critical path) and every failure (no Cache API, quota, private mode) falls back to the network silently.
     const store = cache && typeof caches !== 'undefined' ? await caches.open('tinyfused-weights-v1').catch(() => null) : null, deferred = [];
@@ -143,8 +143,8 @@ export async function loadEmbedder0a({ model: modelId = 'all-MiniLM-L6-v2', weig
     };
     const getBytes = (url) => cached(url, async () => { const r = await fetch(url); if (!r.ok) throw new Error(url.split('/').pop() + ': HTTP ' + r.status); return new Uint8Array(await r.arrayBuffer()); });
     const tokP = (async () => {
-      if (tokMode === 'tjs') { const T = await import('@huggingface/transformers') /* literal: E886 */; const t = await T.AutoTokenizer.from_pretrained(cfg.repo, { revision: rev }); mark('tokenizer_ready'); return t; }
-      const [T, tj, tc] = await Promise.all([import('@huggingface/transformers') /* literal: E886 */, getBytes(base + 'tokenizer.json').then((u) => JSON.parse(td.decode(u))), getBytes(base + 'tokenizer_config.json').then((u) => JSON.parse(td.decode(u)))]);
+      if (tokMode === 'tjs') { const T = await import('@huggingface/transformers') /* literal import */; const t = await T.AutoTokenizer.from_pretrained(cfg.repo, { revision: rev }); mark('tokenizer_ready'); return t; }
+      const [T, tj, tc] = await Promise.all([import('@huggingface/transformers') /* literal import */, getBytes(base + 'tokenizer.json').then((u) => JSON.parse(td.decode(u))), getBytes(base + 'tokenizer_config.json').then((u) => JSON.parse(td.decode(u)))]);
       mark('tokenizer_files');
       const C = (tc.tokenizer_class && T[tc.tokenizer_class]) || T.PreTrainedTokenizer; info.tokClass = (tc.tokenizer_class && T[tc.tokenizer_class]) ? tc.tokenizer_class : 'PreTrainedTokenizer';
       const t = new C(tj, tc); mark('tokenizer_ready'); return t;
@@ -160,7 +160,7 @@ export async function loadEmbedder0a({ model: modelId = 'all-MiniLM-L6-v2', weig
     const netP = (async () => {
       let bytes;
       if (weights === 'e5t8' || weights === 't8') {
-        // E258b / E259: fp16 file minus its word table + uint8 table of model_quantized.onnx (offsets for the pinned
+        // fp16 file minus its word table + uint8 table of model_quantized.onnx (offsets for the pinned
         // revision, asserted against Content-Range); the table hole stays zero and is replaced by the LUT dequant.
         const L5 = T8_LAYOUT[modelId]; if (!L5 || rev !== L5.rev || L5.scale == null) throw new Error('t8: no pinned layout for ' + modelId);
         const rng = (f, a, b, total) => cached(`${base}onnx/${f}?tf_range=${a}-${b}`, async () => { const r = await fetch(base + 'onnx/' + f, { headers: { Range: `bytes=${a}-${b - 1}` } });
@@ -178,7 +178,7 @@ export async function loadEmbedder0a({ model: modelId = 'all-MiniLM-L6-v2', weig
         const t1 = performance.now(); bytes = encodeModel(tensors); info.dequant_ms = +(t1 - t0).toFixed(1); info.encode_ms = +(performance.now() - t1).toFixed(1);
         info.range_bytes = pa.length + pb.length + pc.length;
       } else if (weights === 'fp16') bytes = await fetchAll('model_fp16.onnx');
-      else if (weights === 'q4gpu') bytes = await fetchAll('model_q4f16.onnx'); // E265: dequantised on the GPU in create()
+      else if (weights === 'q4gpu') bytes = await fetchAll('model_q4f16.onnx'); // dequantised on the GPU in create
       else if (weights === 'q4f16') {
         const u8 = await fetchAll('model_q4f16.onnx'); const t0 = performance.now();
         const tensors = dequantQ4(inits(u8), model); const t1 = performance.now();

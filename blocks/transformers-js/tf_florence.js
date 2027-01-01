@@ -27,13 +27,13 @@ import {
 } from './tf_status.js';
 import { gemm3, packKN } from './slimsam_kernels.js';
 import { parseOnnx } from './fl_onnx_inits.js'; // = florence-m4-r1/onnx_inits.js (renamed: the embedders own onnx_inits.js)
-import { parseOnnxRaw } from './fl_onnx_raw.js'; // E1116: f16 tensors kept raw (f32 .data widened lazily, exactly as parseOnnx)
+import { parseOnnxRaw } from './fl_onnx_raw.js'; // f16 tensors kept raw (f32.data widened lazily, exactly as parseOnnx)
 import { buildVision } from './fl_davit.js';
 import { mapLinears, buildEncoder } from './fl_bart.js';
 import { mapDecoder, buildDecoder } from './fl_dec.js';
 import { makePrep, isRaw, rawGather } from './fl_prep.js';
 
-// Pinned (run 280): the commit `main` pointed to for every E1023 / E1035 run (lastModified 2025-05-08; licence MIT).
+// Pinned: the commit `main` pointed to for every run (lastModified 2025-05-08; licence MIT).
 export const FLORENCE_MODELS = {
   'onnx-community/Florence-2-base-ft': { rev: 'e88a44eaf3791a35eae0c5a47b3dbcd36e67eb6f' },
 };
@@ -42,7 +42,7 @@ const D = 768,
   LENC = 640,
   TMAX = 272,
   NIMG = 577;
-// E1035b: the Florence processor also returns original_sizes / reshaped_input_sizes (image bookkeeping); the docs example
+// the Florence processor also returns original_sizes / reshaped_input_sizes (image bookkeeping); the docs example
 // spreads them into generate(), and the original's generate does not use them — accepted and ignored here too.
 const GEN_KEYS = new Set([
   'input_ids',
@@ -54,7 +54,7 @@ const GEN_KEYS = new Set([
 ]);
 
 // dtype unset on webgpu = fp32 in transformers.js 4.3.2 (utils/dtypes.js: DEFAULT_DEVICE_DTYPE fp32; only wasm maps to
-// q8; the model's config.json has no transformers.js_config) → the same files as dtype 'fp32' (E1035c, run 280).
+// q8; the model's config.json has no transformers.js_config) → the same files as dtype 'fp32'.
 const isFp32 = (d) =>
   d === undefined ||
   d === 'fp32' ||
@@ -134,7 +134,7 @@ async function loadAccelerated(id, weights = 'f16') {
 
 async function prepare(dev, get, P, weights, weightsNote) {
   const names = FILES[weights];
-  // E1117 / E1118: the fp16 files are parsed raw and the vision / encoder linear weights go up as their file f16 bits
+  // the fp16 files are parsed raw and the vision / encoder linear weights go up as their file f16 bits
   // (patched elements = the f16 of the patched f32), byte-identical to the f16 → f32 → f16 round trip; fp32 files as before
   const pp = (u8, f) => (P ? parseOnnxRaw(u8, P.files[f]) : parseOnnx(u8, null));
   const [vB, eB, encB, decB] = await Promise.all(names.map(get));
@@ -144,7 +144,7 @@ async function prepare(dev, get, P, weights, weightsNote) {
     .concat(EW.anon)
     .find((r) => r.dims.length === 2 && r.dims[1] === D);
   const encM = mapLinears(encB, pp(encB, names[2]));
-  // E1116 / E1119: with the fp16 files, the decoder weights and the f32 token table are built on the GPU from the file f16
+  // with the fp16 files, the decoder weights and the f32 token table are built on the GPU from the file f16
   // bits (fl_prep.js; byte-identical to the JS path), and the prompt rows are widened on the CPU row by row
   const G = P ? makePrep(dev) : null;
   const { tab, embGpu, gather } = embeddings(G, embRec);

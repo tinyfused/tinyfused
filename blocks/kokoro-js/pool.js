@@ -1,4 +1,4 @@
-// pool.js — replay arena for the per-call builders (run 14, E074). A builder that takes an arena asks for its buffers in
+// pool.js — replay arena for the per-call builders. A builder that takes an arena asks for its buffers in
 // SPDX-License-Identifier: MIT
 // the same order every call; the arena hands out slot k (re-allocating only when the slot is too small or the usage
 // differs), so buffers live across calls. Pooled = fresh BY CONSTRUCTION (v1):
@@ -14,7 +14,7 @@ export function makeArena(device, { cap = (s) => s, name = 'arena', dropBg = fal
   const ids = new WeakMap(); let nid = 1; const id = (b) => { let v = ids.get(b); if (!v) { v = nid++; ids.set(b, v); } return v; };
   const bgMaps = new Map([['main', new Map()]]), lay = new Map(); let bgc = bgMaps.get('main');
   const st = { alloc: 0, reuse: 0, bgNew: 0, bgHit: 0, clearBytes: 0, allocBytes: 0 };
-  // begin({ bgTag, dropBg }): bind-group cache per tag; dropBg clears that tag's cache (E074b: every call = a new T)
+  // begin({ bgTag, dropBg }): bind-group cache per tag; dropBg clears that tag's cache (every call = a new T)
   const begin = (o = {}) => { const tag = o.bgTag || 'main'; if (!bgMaps.has(tag)) bgMaps.set(tag, new Map()); bgc = bgMaps.get(tag);
     if (dropBg || o.dropBg) bgc.clear(); i = 0; req.clear(); clears.length = 0; writes.length = 0; for (const k of Object.keys(st)) st[k] = 0; };
   const buffer = (size, usage) => {

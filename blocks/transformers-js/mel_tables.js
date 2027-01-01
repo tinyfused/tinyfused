@@ -1,6 +1,6 @@
 // Whisper feature tables (tinyfused, MIT) — equal word for word to transformers.js 4.3.2's WhisperFeatureExtractor
 // SPDX-License-Identifier: MIT
-// tables (E134a / E134b): periodic Hann window of 400 (closed form below, 0 / 400 words differ) and the slaney mel
+// tables: periodic Hann window of 400 (closed form below, 0 / 400 words differ) and the slaney mel
 // filterbank [80][201] (sr 16000, fmin 0, fmax 8000, slaney norm), stored as its 392 nonzeros [mel, bin, value, …]
 // with 17 significant digits (exact double round trip). Computed from the same formulas as librosa / HF transformers.
 export function whisperWindow() { const w = new Float64Array(400); for (let i = 0; i < 400; i++) w[i] = 0.5 - 0.5 * Math.cos(i * ((2 * Math.PI) / 400)); return w; }

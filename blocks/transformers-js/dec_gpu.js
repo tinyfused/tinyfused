@@ -57,8 +57,8 @@ export function loadDecoderWeights(buf) {
 }
 
 // gen = { eos, suppress: ids[], beginSuppress: ids[] }
-// fuseLN (E128): the three per-layer LayerNorms are computed inside the consuming GEMVs (qkv, cq, f1): −12 dispatches.
-// fusePick (E129): per-WG masked argmax inside logits + pick over the 811 partials (semantics = pick, 11 / 11 cases).
+// fuseLN: the three per-layer LayerNorms are computed inside the consuming GEMVs (qkv, cq, f1): −12 dispatches.
+// fusePick: per-WG masked argmax inside logits + pick over the 811 partials (semantics = pick, 11 / 11 cases).
 export function createDecoder(device, W, { NC = 16, w32 = false, e32 = false, gen, fuseLN = false, fusePick = false }) {
   const S = GPUBufferUsage.STORAGE, CD = GPUBufferUsage.COPY_DST, CS = GPUBufferUsage.COPY_SRC;
   const up = (a) => { const b = device.createBuffer({ size: Math.max(16, a.byteLength), usage: S | CD | CS }); device.queue.writeBuffer(b, 0, a); return b; };
@@ -104,7 +104,7 @@ export function createDecoder(device, W, { NC = 16, w32 = false, e32 = false, ge
     ps.end();
   }
   function reset(prefix, nForced = 2) { const ids = new Uint32Array(MAXT); ids.set(prefix); device.queue.writeBuffer(A.ids, 0, ids); device.queue.writeBuffer(A.st, 0, new Uint32Array([0, 0, 0, nForced])); }
-  // mode (profiling only, E123): 'full' (default, the shipped path) | 'nologits' (no lnF / logits / pick) |
+  // mode (profiling only): 'full' (default, the shipped path) | 'nologits' (no lnF / logits / pick) |
   // 'logits' (lnF + logits only) | 'layers' (layers only, no emb)
   function steps(enc, K, mode = 'full') {
     const ps = enc.beginComputePass({ label: 'Whisper decoder' });
@@ -129,7 +129,7 @@ export function createDecoder(device, W, { NC = 16, w32 = false, e32 = false, ge
     }
     ps.end();
   }
-  // K steps as command buffers of `per` steps each (E111: one 32-step CB 4.71 ms / step vs 8 × 4-step CBs 3.40)
+  // K steps as command buffers of `per` steps each (one 32-step CB 4.71 ms / step vs 8 × 4-step CBs 3.40)
   function stepCBs(K, per = 4, mode = 'full') { const list = []; for (let k = 0; k < K; k += per) { const enc = device.createCommandEncoder(); steps(enc, Math.min(per, K - k), mode); list.push(enc.finish()); } return list; }
   return { steps, stepCBs, crossKV, reset, A, B, P, G0: G, Gl: G.layers[0], qscale: W.qscale, eps: W.eps };
 }

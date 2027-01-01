@@ -1,4 +1,4 @@
-// piper.js — tinyfused Piper VITS (medium, single speaker) on WebGPU, f32 (dev, E406). Phoneme ids → audio.
+// piper.js — tinyfused Piper VITS (medium, single speaker) on WebGPU, f32. Phoneme ids → audio.
 // Two submits per call: (1) text encoder + duration predictor → read back durations (T × 16 bytes); CPU builds the
 // frame → token map; (2) expand (z_p = m_p + ε · exp(logs_p) · noise_scale) → flow → decoder → read back audio.
 // Kernels: pk.js (convs, ConvT, conv_post), pk_enc.js (rel-pos attention, LN), pk_dp.js (DDSConv, spline, durations).
@@ -10,15 +10,15 @@ import { OFF, rowsFor, conv, ups, convPost, packConvW, packUpsW } from './pk.js'
 import { attn, layerNorm, MAXT } from './pk_enc.js';
 import { dwLnGelu, lnGeluRes, flowPre, splineInv, durations } from './pk_dp.js';
 const C = 192;
-// E1126: the flow-coupling loops as small module-level functions (JIT-friendly), product in E1124's order
-// (each output sums j = 0..H−1 in f64 in order → identical doubles). The only path since E1195.
+// the flow-coupling loops as small module-level functions (JIT-friendly), product in 's order
+// (each output sums j = 0..H−1 in f64 in order → identical doubles).
 function permRowsB(Wi, perm, rowLen, nRows, out) { for (let nc = 0; nc < nRows; nc++) { const s = perm[nc] * rowLen; out.set(Wi.subarray(s, s + rowLen), nc * rowLen); } }
 function flowProdB(Wq, Wr, off, H, HC, cols, Wc, i, acc) {
   for (let cp = 0; cp < HC; cp++) { acc.fill(0); const q0 = cp * H;
     for (let j = 0; j < H; j++) { const w = Wq[q0 + j], base = (off + j) * H; for (let k = 0; k < H; k++) acc[k] += w * Wr[base + k]; }
     const col = cols[cp]; for (let k = 0; k < H; k++) Wc[(i * H + k) * H + col] = -acc[k]; } }
 
-// rc v1 (E425): default noise drawn on the GPU — counter-based PCG hash of (seed, f · 192 + c) → Box-Muller; mirrored
+// rc v1: default noise drawn on the GPU — counter-based PCG hash of (seed, f · 192 + c) → Box-Muller; mirrored
 // bit for bit in JS by gaussPcg() below (the test feeds the JS draw through the gated epsZ path and compares).
 const PCG = /* wgsl */ `
 fn pcg(v: u32) -> u32 { let s = v * 747796405u + 2891336453u; let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
@@ -47,7 +47,7 @@ export function gaussPcg(seed, n, out = new Float32Array(n)) { for (let i = 0; i
   const u1 = ((pcgJs((seed ^ pcgJs(2 * i)) >>> 0) >>> 8) + 0.5) / 16777216, u2 = ((pcgJs((seed ^ pcgJs(2 * i + 1)) >>> 0) >>> 8) + 0.5) / 16777216;
   out[i] = Math.sqrt(-2 * Math.log(u1)) * Math.cos(6.283185307179586 * u2); } return out; }
 
-// rc v1 (E430): what this module needs, checked BEFORE any download. WebGPU + an adapter are required; shader-f16 is
+// rc v1: what this module needs, checked BEFORE any download. WebGPU + an adapter are required; shader-f16 is
 // optional (without it the decoder runs from f32 weights, same f32 math); 16 KB workgroup storage and 192 invocations
 // per workgroup are the WebGPU defaults. Returns { ok, missing: [..], f16, adapter, info }.
 export async function checkSupport() {
@@ -61,7 +61,7 @@ export async function checkSupport() {
   return { ok: missing.length === 0, missing, f16: ad.features.has('shader-f16'), adapter: ad, info };
 }
 
-// E998 timing marks: written only with debug: true (tf_piper.js passes { tinyfused: { debug } }); default off, so
+// timing marks: written only with debug: true (tf_piper.js passes { tinyfused: { debug } }); default off, so
 // production pages get no performance entries (review R2 N5).
 const marker = (debug) => (debug ? (n) => { try { performance.mark('e998:' + n); } catch (_) { /* no Performance API */ } } : () => {});
 async function startOwnedPiperDevice() {
@@ -80,7 +80,7 @@ export async function createPiper({ modelUrl, configUrl, device, seed = 1, decF3
     return await createPiperFrom(cfg, buf, dev, seed, decF32, null, true, null, marker(debug));
   } catch (e) { if (owned) await devP.then((d) => d.destroy(), () => {}); throw e; }
 }
-// E1128 (dev): record the packed bytes without a GPU device (no buffers, no pipelines) -> serializePack() input
+// record the packed bytes without a GPU device (no buffers, no pipelines) -> serializePack input
 /** createPiper from in-memory model and config Blobs through object URLs that live only for this call: revoked whether
  *  it resolves or rejects, so a failed setup never pins the ~63 MB model Blob for the page's lifetime. */
 export async function createPiperFromBlobs(modelBlob, configBlob, opts = {}) {
@@ -88,7 +88,7 @@ export async function createPiperFromBlobs(modelBlob, configBlob, opts = {}) {
   try { return await createPiper({ ...opts, modelUrl, configUrl }); } finally { URL.revokeObjectURL(modelUrl); URL.revokeObjectURL(configUrl); }
 }
 export async function packOnly(modelBuf, config, hasF16, decF32 = false, { debug = false } = {}) { return createPiperFrom(config, modelBuf, null, 1, decF32, null, hasF16, null, marker(debug)); }
-// E1128 (dev): packed-weight cache. Every GPU weight buffer's contents come from a thunk passed to mk(): on a miss the
+// packed-weight cache. Every GPU weight buffer's contents come from a thunk passed to mk: on a miss the
 // thunk runs (the same packing code as before) and its bytes are recorded in order; on a hit the bytes come, in the
 // same order, from one cached ArrayBuffer (OPFS, keyed by the gated model sha256 + PACK_VERSION + f16 / decF32), and
 // the ONNX graph is never parsed. Same bytes into the same buffers -> identical outputs. dev === null = record only.
@@ -764,7 +764,7 @@ async function createPiperFrom(cfg, buf, dev, seed, decF32, packIn = null, hasF1
     release: () => releasePools(pools), releasePool: (id) => releasePools(pools, id),
   };
 }
-// E1128: the ONNX graph read, done only on a pack-cache miss
+// the ONNX graph read, done only on a pack-cache miss
 function collectWantedInits(g, eaExp) {
   const want = new Set(['sid', 'dp.flows.0.m', eaExp]);
   for (const n of g.nodes) if (/^\/(enc_p|dp|flow|dec)\//.test(n.name) && (n.op === 'Conv' || n.op === 'ConvTranspose')) for (const v of n.in.slice(1)) want.add(v);

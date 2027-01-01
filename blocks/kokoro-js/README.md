@@ -3,6 +3,8 @@
 [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) text to speech in the browser with faster WebGPU kernels and the
 API of kokoro-js 1.2.1.
 
+[Install from source](../../docs/from-source.md#other-javascript-packages). For a published release, use npm.
+
 ```sh
 npm install --save-exact @tinyfused/kokoro
 ```
@@ -13,7 +15,7 @@ import { KokoroTTS } from '@tinyfused/kokoro'; // instead of 'kokoro-js'
 const tts = await KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', { dtype: 'fp32', device: 'webgpu' });
 const audio = await tts.generate('Life is like a box of chocolates.', { voice: 'af_heart' });
 
-tts.tinyfused.accelerated; // true when the kernels run; otherwise see tts.tinyfused.reasons
+console.log(tts.tinyfused?.calls, tts.tinyfused?.reason)
 ```
 
 ## Speed

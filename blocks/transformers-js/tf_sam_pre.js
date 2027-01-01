@@ -1,4 +1,4 @@
-// tf_sam_pre.js — E761: an exact fused SAM image preprocess for @tinyfused/transformers (0.3-dev).
+// tf_sam_pre.js — an exact fused SAM image preprocess for @tinyfused/transformers (0.3-dev).
 // SPDX-License-Identifier: MIT
 // (tinyfused code). Behaviour reproduced from transformers.js 4.3.2
 // ImageProcessor.preprocess (Apache-2.0; read, not copied): rgb() → resize() → Float32Array → rescale (rf · p) →
@@ -7,7 +7,7 @@
 // float passes become one pass through a per-channel 256-entry table holding exactly the original's values:
 // fround((fround(rf · p) − mean[c]) / std[c]) — each original step is a JS f64 operation stored into a Float32Array.
 // Only the default call (no overrides) on the expected config is taken; anything else → the original method.
-// E1179-B: RGBA → RGB through rgb_fast.js (word-wise, byte-identical to tjs 4.3.2 rgb() for 4-channel u8 data).
+// -B: RGBA → RGB through rgb_fast.js (word-wise, byte-identical to tjs 4.3.2 rgb for 4-channel u8 data).
 import { rgbaToRgb, LITTLE_ENDIAN } from './rgb_fast.js';
 import { transformersDisableReason } from './tf_status.js';
 
@@ -35,8 +35,8 @@ export function makeLut(ip) {
   return lut;
 }
 
-/* E1178-B: tjs 4.3.2's browser RawImage.resize = toCanvas() (clone() + rgba() at full resolution + putImageData) →
-   drawImage(w, h) on a second OffscreenCanvas → getImageData → convert(numChannels). preprocess runs rgb() in place
+/* -B: tjs 4.3.2's browser RawImage.resize = toCanvas (clone + rgba at full resolution + putImageData) →
+   drawImage(w, h) on a second OffscreenCanvas → getImageData → convert(numChannels). preprocess runs rgb in place
    first, so for a decoded RGBA image the RGBA bytes already existed: rgba(rgb(x)) == x with alpha set to 255. This
    feeds the canvas from those stashed bytes (copied with alpha 255 only if some alpha < 255) and otherwise runs the
    same canvas calls in the same order. Any other argument shape → the original method. */

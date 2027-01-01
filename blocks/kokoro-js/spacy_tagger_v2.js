@@ -167,7 +167,7 @@ export class SpacyTagger {
     }
     return { tags, margins };
   }
-  // E702: register-blocked for nP = 3 (2 rows × 3 pieces share loads; every accumulator sums bias + Σ_q W·X in the
+  // register-blocked for nP = 3 (2 rows × 3 pieces share loads; every accumulator sums bias + Σ_q W·X in the
   // same order q = 0..nI-1 in f64 as the scalar loop below → bitwise identical, checked on 5999 sentences; 2.46x).
   maxoutLN(X, B, nI, P) {
     const { W, b, G, g } = P;

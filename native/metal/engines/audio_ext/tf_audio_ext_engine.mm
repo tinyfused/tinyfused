@@ -69,15 +69,22 @@ struct AudioExtMetalEngine {
     id<MTLBuffer> b_qkv = nil, b_q = nil, b_k = nil, b_v = nil, b_ao = nil, b_ctx = nil, b_ctx_f32 = nil;
     id<MTLBuffer> b_xk = nil, b_xv = nil, b_codes = nil, b_hist = nil, b_out = nil;
     id<MTLBuffer> b_ast_raw = nil, b_ast_pool = nil, b_ast_out_f16 = nil;
-    size_t cap_act = 0, cap_kv = 0;
+    size_t cap_act = 0, cap_kv = 0, cap_codes = 0, cap_hist = 0;
     int cap_ast_B = 0, cap_ast_HW = 0, cap_ast_Mpad = 0;
 
-    id<MTLBuffer> alloc_priv(size_t bytes) {
-        return [mb.ctx.device newBufferWithLength:std::max<size_t>(bytes, 256)
-                                          options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> alloc_priv(size_t bytes) { return mb.alloc_private(bytes); }
+
+    // After a call that failed, the next one makes its buffers again.
+    int failed() {
+        cap_act = cap_kv = cap_codes = cap_hist = 0;
+        cap_ast_B = cap_ast_HW = cap_ast_Mpad = 0;
+        mb.drop({ &b_in, &b_a, &b_b, &b_c, &b_mfa, &b_r2_in, &b_r2_out, &b_col, &b_tmp, &b_se_a, &b_se_b, &b_qkv, &b_q, &b_k, &b_v,
+                  &b_ao, &b_ctx, &b_ctx_f32, &b_xk, &b_xv, &b_codes, &b_hist, &b_out, &b_ast_raw, &b_ast_pool, &b_ast_out_f16 });
+        return -1;
     }
 
-    void ensure_ast_bufs(int B, int H, int W, int Np, int M_pad, bool need_qkv_split) {
+    // false: no memory, see g_last_error.
+    bool ensure_ast_bufs(int B, int H, int W, int Np, int M_pad, bool need_qkv_split) {
         int D = d_model;
         int HW = H * W;
         if (cap_ast_B < B || cap_ast_HW < HW || cap_ast_Mpad < M_pad) {
@@ -113,9 +120,11 @@ struct AudioExtMetalEngine {
             b_k = alloc_priv(cap_kv);
             b_v = alloc_priv(cap_kv);
         }
+        return mb.has_room(g_last_error);
     }
 
-    void ensure_bufs(size_t act_bytes, size_t kv_bytes) {
+    // false: no memory, see g_last_error.
+    bool ensure_bufs(size_t act_bytes, size_t kv_bytes, size_t code_bytes = 65536, size_t hist_bytes = 262144) {
         if (cap_act < act_bytes) {
             cap_act = act_bytes;
             b_in = mb.alloc(act_bytes); b_a = mb.alloc(act_bytes); b_b = mb.alloc(act_bytes);
@@ -125,13 +134,16 @@ struct AudioExtMetalEngine {
             b_se_a = mb.alloc(act_bytes); b_se_b = mb.alloc(act_bytes);
             b_qkv = mb.alloc(act_bytes * 3); b_q = mb.alloc(act_bytes); b_ao = mb.alloc(act_bytes);
             b_ctx = mb.alloc(act_bytes); b_ctx_f32 = mb.alloc(act_bytes * 2);
-            b_codes = mb.alloc(65536); b_hist = mb.alloc(262144); b_out = mb.alloc(act_bytes * 2);
+            b_out = mb.alloc(act_bytes * 2);
         }
+        mb.ensure_buf(b_codes, cap_codes, code_bytes);
+        mb.ensure_buf(b_hist, cap_hist, hist_bytes);
         if (cap_kv < kv_bytes) {
             cap_kv = kv_bytes;
             b_k = mb.alloc(kv_bytes); b_v = mb.alloc(kv_bytes);
             b_xk = mb.alloc(kv_bytes); b_xv = mb.alloc(kv_bytes);
         }
+        return mb.has_room(g_last_error);
     }
 
     int forward_ecapa(const float* mel_ntc, int B, int T, float* out_emb, double* out_ms) {
@@ -139,7 +151,7 @@ struct AudioExtMetalEngine {
             auto t0 = std::chrono::steady_clock::now();
             int C = channels, M = B * T, S_r2 = scale, C_sub = C / S_r2;
             size_t need = (size_t)M * std::max({C, mfa_channels, 2 * mfa_channels}) * 4;
-            ensure_bufs(need, 4096);
+            if (!ensure_bufs(need, 4096)) return failed();
             id<MTLBuffer> Wt = mb.weights.buf;
             std::memcpy([b_in contents], mel_ntc, (size_t)M * n_mels * 4);
 
@@ -301,7 +313,7 @@ struct AudioExtMetalEngine {
                 [e setBytes:&bp length:sizeof(bp) atIndex:6];
                 mb.disp_threads_2d(p_bias_act_res, emb_dim, B);
             }
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             std::memcpy(out_emb, [b_out contents], (size_t)B * emb_dim * 4);
             if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             return 0;
@@ -325,7 +337,7 @@ struct AudioExtMetalEngine {
             int tpg = (D >= 512) ? 256 : 128;
             const auto tp = tfp90::TiledAttnParams::packed(B, S, num_heads, Hd, sc, true);
             const bool need_qkv_split = !mb.takes_attn(Hd, tp);
-            ensure_ast_bufs(B, H, W, Np, M_pad, need_qkv_split);
+            if (!ensure_ast_bufs(B, H, W, Np, M_pad, need_qkv_split)) return failed();
             id<MTLBuffer> Wt = mb.weights.buf;
             size_t in_bytes = (size_t)B * H * W * (in_is_f16 ? 2 : 4);
             std::memcpy([b_ast_raw contents], spec_in, in_bytes);
@@ -447,7 +459,7 @@ struct AudioExtMetalEngine {
                     [e setBytes:&n_lhs length:sizeof(int) atIndex:2];
                     mb.disp_threads_1d(p_f32_to_f16, n_lhs);
                 }
-                if (!mb.finish_pass(g_last_error)) return -1;
+                if (!mb.finish_pass(g_last_error)) return failed();
                 if (out_is_f16) {
                     std::memcpy(out_main, [b_ast_out_f16 contents], (size_t)M * D * 2);
                     if (out_pool) {
@@ -484,7 +496,7 @@ struct AudioExtMetalEngine {
                     [e setBytes:&bp length:sizeof(bp) atIndex:6];
                     mb.disp_threads_2d(p_bias_act_res, num_classes, B);
                 }
-                if (!mb.finish_pass(g_last_error)) return -1;
+                if (!mb.finish_pass(g_last_error)) return failed();
                 if (out_is_f16) {
                     std::memcpy(out_main, [b_ast_out_f16 contents], (size_t)B * num_classes * 2);
                 } else {
@@ -511,7 +523,7 @@ struct AudioExtMetalEngine {
             int max_S = max_steps + 2;
             size_t act_b = (size_t)B * std::max({S_ctx * ctx_dim, mlp_dim, K * codec_vocab_pad, D}) * 4;
             size_t kv_b = (size_t)num_layers * B * std::max(max_S, S_ctx) * D * 2;
-            ensure_bufs(act_b, kv_b);
+            if (!ensure_bufs(act_b, kv_b, std::max<size_t>(65536, (size_t)B * K * 4), std::max<size_t>(262144, (size_t)B * max_steps * K * 4))) return failed();
             id<MTLBuffer> Wt = mb.weights.buf;
             std::memcpy([b_codes contents], init_codes, (size_t)B * K * 4);
             int nt = B * S_ctx * ctx_dim;
@@ -625,7 +637,7 @@ struct AudioExtMetalEngine {
                     mb.disp_groups(p_mg_argmax, B * K, 1, 1, 256);
                 }
             }
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             std::memcpy(out_codes, [b_hist contents], (size_t)B * max_steps * K * 4);
             if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             return 0;

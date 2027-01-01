@@ -1,8 +1,8 @@
-// f16_weights.js — lossless f16 weight files for Whisper tiny.en (E191).
+// f16_weights.js — lossless f16 weight files for Whisper tiny.en.
 // SPDX-License-Identifier: MIT
 // onnx-community/whisper-tiny.en *_fp16.onnx hold f16(our fp32 values) except 132 values where the fp32 weight is ±2^-24
 // (f16 bits 0x0001 / 0x8001) and the converter stored ±2^-23 (0x0002 / 0x8002). PATCH lists those positions; applying it
-// makes every decoded value equal to the fp32 file's (E191: 0 / 37,760,256 mismatches). Constants (q scale, LN eps) are
+// makes every decoded value equal to the fp32 file's (0 / 37,760,256 mismatches). Constants (q scale, LN eps) are
 // stored as f16 in those files, so they come from CONSTS (= the fp32 files' values). Weights: openai/whisper-tiny.en
 // (OpenAI), Apache-2.0 per its Hugging Face model card; ONNX export onnx-community/whisper-tiny.en (see ATTRIBUTION.md).
 export const REV = '794207fec2761281fe63a23a94b7e9f53a4efbc1';   // HF revision of onnx-community/whisper-tiny.en (read 2026-11-21)
@@ -16,7 +16,7 @@ export const PATCH = {
   enc: {"conv1.weight":[76084],"conv2.weight":[135641,257762],"onnx::MatMul_660":[54565,113326],"onnx::MatMul_667":[52269,52275,84500],"onnx::MatMul_680":[82047,105312,205448,239613],"onnx::MatMul_681":[30719],"onnx::MatMul_683":[79838],"onnx::MatMul_706":[112120,133048],"onnx::MatMul_713":[86891],"onnx::MatMul_726":[62363],"onnx::MatMul_727":[91389],"onnx::MatMul_736":[16684],"onnx::MatMul_749":[585942],"onnx::MatMul_750":[139246,331414]},
   dec: {"model.decoder.embed_tokens.weight":[168643,303026,621940,901424,1020345,1600900,1701728,1796058,2202397,2755360,2876332,3025339,3065150,3872636,3926607,4173719,4665491,4894804,4998366,5025027,5193846,5516234,6054113,6230909,6323071,6325936,6474907,6801459,6841244,7294880,7545665,7567759,7767032,7813711,7932450,8043548,8730037,9113631,9469637,9494566,9524567,9724497,9730812,9983045,10333258,10357115,10519674,10891676,10952512,10976656,11049906,11294969,11808532,12347869,12662453,12761841,12967511,13332537,13340656,13514601,13535290,13567606,13720080,13780117,14190406,14435504,14707221,15081300,15440482,15560790,15620025,15780472,15896543,16173519,16373234,16405932,16431331,16485736,16567811,16818032,16990553,17189657,17796085,17840032,17865058,18419643,18742969,18796793,19861210,19910707],"model.decoder.embed_positions.weight":[45976],"onnx::MatMul_1377":[117350],"onnx::MatMul_1385":[111511],"onnx::MatMul_1398":[115816],"onnx::MatMul_1399":[55111,56223,103918,118278,118440,118623],"onnx::MatMul_1420":[438379],"onnx::MatMul_1423":[44204],"onnx::MatMul_1467":[144589],"onnx::MatMul_1489":[113138],"onnx::MatMul_1490":[140303],"onnx::MatMul_1510":[310367],"onnx::MatMul_1512":[137879],"onnx::MatMul_1556":[228047,283659]} };
 export const PATCH_COUNT = { enc: 23, dec: 109 };
-// r3 (E212): the ONE weight loader of both modules (whisper_webgpu.js per call, whisper_long.js long-form / many).
+// the ONE weight loader of both modules (whisper_webgpu.js per call, whisper_long.js long-form / many).
 // opts.weights 'f16' (the tiny_en wrappers' default) = the fp16 files + PATCH; any guard failure → the fp32 files, with
 // weightsInfo.fallback set (and a console warning). The default model is read at the pinned revision REV for BOTH the
 // fp16 and the fp32 files; another opts.model is read from main, fp32 only. Hook set → synchronous load → hook cleared,

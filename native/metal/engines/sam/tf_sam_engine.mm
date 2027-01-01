@@ -482,8 +482,9 @@ struct SamEngine {
 
             // Pre-allocate static GPU buffers
             auto dev = ctx.device;
-            auto priv = [&](size_t nb) { return [dev newBufferWithLength:nb options:MTLResourceStorageModePrivate]; };
-            auto shrd = [&](size_t nb) { return [dev newBufferWithLength:nb options:MTLResourceStorageModeShared]; };
+            tfmetal::Room room;
+            auto priv = [&](size_t nb) { return room.kept([dev newBufferWithLength:nb options:MTLResourceStorageModePrivate]); };
+            auto shrd = [&](size_t nb) { return room.kept([dev newBufferWithLength:nb options:MTLResourceStorageModeShared]); };
 
             b_patch_in = priv(4096ULL * 768 * 2);
             b_res      = priv(4096ULL * enc_dim * 4);
@@ -498,6 +499,7 @@ struct SamEngine {
             b_neck_b   = priv(4096ULL * 256 * 2);
             b_img_emb  = shrd(4096ULL * 256 * 4);
 
+            if (!room.has_room(g_last_error)) return false; // MPSMatrix ends the program on nil
             m_patch_in   = wrap_buf(b_patch_in, 0, 4096,  768,  MPSDataTypeFloat16);
             m_res        = wrap_buf(b_res,      0, 4096, enc_dim, MPSDataTypeFloat32);
             m_xnorm      = wrap_buf(b_xnorm,    0, 4096, enc_dim, MPSDataTypeFloat16);
@@ -546,6 +548,7 @@ struct SamEngine {
             b_mask_c0   = priv(128ULL * 128 * 4 * 4);
             b_mask_c3   = priv(64ULL * 64 * 16 * 4);
 
+            if (!room.has_room(g_last_error)) return false;
             m_keys      = wrap_buf(b_keys,      0, 4096,  256, MPSDataTypeFloat32);
             m_keys_pe   = wrap_buf(b_keys_pe,   0, 4096,  256, MPSDataTypeFloat32);
             m_img_128_a = wrap_buf(b_img_128_a, 0, 4096,  128, MPSDataTypeFloat32);
@@ -610,13 +613,13 @@ struct SamEngine {
     bool ensure_buffer(id<MTLBuffer> __strong& buffer, size_t bytes,
                        MTLResourceOptions options, const char* name) {
         if (buffer && buffer.length >= bytes) return true;
-        if (!bytes || bytes > ctx.device.maxBufferLength) {
+        if (!bytes) {
             g_last_error = std::string("Invalid SAM buffer length: ") + name;
             return false;
         }
-        id<MTLBuffer> next = [ctx.device newBufferWithLength:bytes options:options];
+        id<MTLBuffer> next = bytes > ctx.device.maxBufferLength ? nil : [ctx.device newBufferWithLength:bytes options:options];
         if (!next) {
-            g_last_error = std::string("SAM allocation failed: ") + name;
+            g_last_error = std::string("No memory for a buffer of SAM: ") + name;
             return false;
         }
         buffer = next;

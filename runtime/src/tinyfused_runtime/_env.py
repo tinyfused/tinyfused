@@ -356,7 +356,7 @@ def parse_env(environ: Mapping[str, str] | None = None) -> Config:
     ValueError
         If a supported variable has an invalid value. Use lowercase letters,
         digits and single hyphens in block IDs. Separate multiple IDs with
-        commas and omit spaces.
+        commas. An empty value counts as unset.
 
     Warns
     -----
@@ -595,7 +595,7 @@ def _known_values(environ: Mapping[str, str]) -> Config:
     size_limits(environ)
     return _config(
         environ.get("TINYFUSED_DISABLE", ENV_VARS["TINYFUSED_DISABLE"].default),
-        environ.get("TINYFUSED_QUIET", ENV_VARS["TINYFUSED_QUIET"].default),
+        environ.get("TINYFUSED_QUIET") or ENV_VARS["TINYFUSED_QUIET"].default,
     )
 
 
@@ -640,13 +640,14 @@ def _config(disable: str, quiet: str) -> Config:
     if quiet not in ("0", "1"):
         raise ValueError("Invalid TINYFUSED_QUIET value <redacted>. Set it to 0 or 1.")
 
+    disable = disable.strip() or ENV_VARS["TINYFUSED_DISABLE"].default
     lower = disable.lower()
     if lower in _GLOBAL_DISABLE_VALUES:
         return Config(disable_all=True, disabled_blocks=frozenset(), quiet=quiet == "1")
     if lower in _GLOBAL_ENABLE_VALUES:
         return Config(disable_all=False, disabled_blocks=frozenset(), quiet=quiet == "1")
 
-    blocks = tuple(disable.split(","))
+    blocks = tuple(block.strip() for block in disable.split(","))
     if any(not _valid_disable_target(block) for block in blocks):
         raise ValueError(
             "Invalid TINYFUSED_DISABLE value <redacted>. Set it to 0, 1, true, yes, on, all, *, "
@@ -661,6 +662,7 @@ def _config(disable: str, quiet: str) -> Config:
 
 
 def _bool_flag(name: str, environ: Mapping[str, str] | None) -> bool:
+    live = environ is None
     if environ is None:
         raw = getattr(os.environ, "_data", None)
         bname = _BOOL_FLAG_BYTES.get(name)
@@ -675,6 +677,8 @@ def _bool_flag(name: str, environ: Mapping[str, str] | None) -> bool:
         environ = os.environ
     value = environ.get(name) or ENV_VARS[name].default
     if value not in ("0", "1"):
+        if live:  # in the middle of a call, where the default is better than an error
+            return ENV_VARS[name].default == "1"
         raise ValueError(f"Invalid {name} value <redacted>. Set it to 0 or 1.")
     return value == "1"
 

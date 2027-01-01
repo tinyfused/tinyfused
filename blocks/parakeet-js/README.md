@@ -3,6 +3,8 @@
 Faster WebGPU kernels for NVIDIA Parakeet TDT 0.6B (v2 and v3) speech recognition in
 [parakeet.js](https://www.npmjs.com/package/parakeet.js), behind the same API.
 
+[Install from source](../../docs/from-source.md#other-javascript-packages). For a published release, use npm.
+
 ```sh
 npm install --save-exact parakeet.js@1.4.4 @tinyfused/parakeet
 ```
@@ -11,10 +13,17 @@ npm install --save-exact parakeet.js@1.4.4 @tinyfused/parakeet
 import { fromHub } from '@tinyfused/parakeet'; // instead of 'parakeet.js'
 
 const model = await fromHub('parakeet-tdt-0.6b-v3', { backend: 'webgpu-hybrid', encoderQuant: 'fp16', decoderQuant: 'fp32' });
-const { utterance_text } = await model.transcribe(pcm16k, 16000); // Float32Array at 16 kHz
-
-model.tinyfused.accelerated; // true when the kernels run; otherwise see model.tinyfused.reason
+try {
+  const { utterance_text } = await model.transcribe(pcm16k, 16000); // Float32Array at 16 kHz
+  console.log(utterance_text, model.tinyfused.calls ?? model.tinyfused.reason);
+} finally {
+  await model.dispose?.();
+}
 ```
+
+Check which counter increased after `transcribe()`. `accelerated` counts WebGPU calls
+and `original` counts calls delegated to parakeet.js. See `model.tinyfused.fallbacks`
+for the reasons. If the model loaded directly in parakeet.js, check `model.tinyfused.reason`.
 
 ## Speed
 
@@ -36,9 +45,10 @@ On the first call, shader compilation brought the time to 227 ms with TinyFused 
 - `transcribe()` with up to 80 s of speech, also with `returnTimestamps: true`, for v2 and v3 on WebGPU.
 - The INT8 encoder of v3 with `backend: 'wasm'`. This path has no published timing.
 
-The original does everything else and is loaded on first use: `returnConfidences`, streaming, `transcribeLongAudio`, longer
-clips, other models and other quantizations. It also runs with `tinyfused: { accelerate: false }` and with any version of
-parakeet.js other than 1.4.4.
+The adapter loads parakeet.js on demand for `returnConfidences`, streaming, `transcribeLongAudio`,
+longer clips, other models and unsupported quantizations. Set `tinyfused: { accelerate: false }` to use
+parakeet.js directly. Keep the 1.4.4 version pin. The [compatibility check](DETAILS.md) detects changes
+to the SDK exports, but some other releases have the same exports.
 
 GPU memory is higher than the original's, 1.16 times on an Apple M1. [DETAILS.md](DETAILS.md) has the word error rates,
 the options and the limits.

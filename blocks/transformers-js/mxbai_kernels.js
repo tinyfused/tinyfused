@@ -1,6 +1,6 @@
 // tinyfused — mxbai-rerank-xsmall-v1 (DeBERTa-v2 cross-encoder) WGSL kernels, rc v0.1. Constants baked for this model:
 // D 384, 6 heads × 64, FF 1536, 512 relative positions (256 log buckets), LayerNorm eps 1e-7.
-// Frozen from the dev config { h16, att2: { CH2 8, posF16, RS 17 }, packed, cls } (experiments E448–E454); the rc gate
+// Frozen from the dev config { h16, att2: { CH2 8, posF16, RS 17 }, packed, cls } (experiments –); the rc gate
 // checks these kernels bitwise against the dev module.
 // SPDX-License-Identifier: MIT
 //
@@ -19,9 +19,9 @@ const gelu = `fn erf_(x: f32) -> f32 {
 fn gelu(x: f32) -> f32 { return 0.5 * x * (1.0 + erf_(x * 0.7071067811865476)); }`;
 
 // GEMM Y = act(X · W + B), X f32 [Mp][K], W f16 [K][N] (input-major), tile 64 × 64, k step 32, 128 threads × (4 rows ×
-// 8 cols). f16 tile, f16 FMAs into f16 partials over each 32-k stage, added into f32 accumulators (h16; gated E448).
+// 8 cols). f16 tile, f16 FMAs into f16 partials over each 32-k stage, added into f32 accumulators (h16; gated).
 // Bindings: 0 X, 1 W, 2 Y, 3 B, 9 dims (w = rows in use). Dispatch (N/64, ceil(rows/64)).
-// E769: f32w = W stored as f32 (array<vec4f>, Bs f32 tile; implies f32 math). As + Bs = 16 KB (the default limit).
+// f32w = W stored as f32 (array<vec4f>, Bs f32 tile; implies f32 math). As + Bs = 16 KB (the default limit).
 export function gemm({ K, N, act = 'none', f32math = false, f32w = false }) {
   if (f32w) f32math = true;
   const h16 = !f32math, WT = f32w ? 'vec4f' : 'vec4<f16>';
@@ -137,16 +137,16 @@ ${rowLN('v')}
 // DeBERTa-v2 disentangled attention on packed rows. score(q, k) = (Q_q·K_k + Q_q·posK[i] + K_k·posQ[i]) / sqrt(3·64),
 // i = idxT[q − k + 511] = clamp(bucket(q − k) + 256, 0, 511) (c2p and p2c share i: bucket is odd). Workgroup = 32 query
 // rows × head × pair; thread (qi = li/4, dq = li%4) holds 16 of the 64 dims; keys in chunks of 8 in workgroup memory;
-// the 39 relative-position rows a (32 queries × 8 keys) block needs are staged per chunk as f16 (Toeplitz band, E450),
-// row stride 17 vec4 (E454); online softmax. posQK [12 layers][512][768] = posQ | posK (offset dims.z rows).
-// clsOnly (last layer, E453): only query row 0 of each pair, written to compact row b.
+// the 39 relative-position rows a (32 queries × 8 keys) block needs are staged per chunk as f16 (Toeplitz band),
+// row stride 17 vec4; online softmax. posQK [12 layers][512][768] = posQ | posK (offset dims.z rows).
+// clsOnly (last layer): only query row 0 of each pair, written to compact row b.
 // Bindings: 0 qkv [rows][1152], 1 offs [B+1], 2 o, 3 pqk, 4 idxT, 9 dims (z = layer row offset).
 // Dispatch (ceil(Smax/32), 6, B), clsOnly (1, 6, B).
-// E769: f32pos = no f16 band staging; the f32 posQ / posK rows are read from global memory per (query, key).
-// E775 (lever 2): f32stage = the f32 band staged in workgroup memory like the f16 one (values identical to f32pos's
+// f32pos = no f16 band staging; the f32 posQ / posK rows are read from global memory per (query, key).
+// (lever 2): f32stage = the f32 band staged in workgroup memory like the f16 one (values identical to f32pos's
 // global reads; ≈ 25 KB of workgroup memory → the device must be created with maxComputeWorkgroupStorageSize ≥ 26 KB).
-// E777: ch / rs = key chunk and band row stride for the f32stage variant only (the f16 / f32pos text is unchanged).
-// E1041f (run 281) noSG: adapters without `subgroups` (Safari 26.1). The per-key 4-lane sum of the partial dots goes
+// ch / rs = key chunk and band row stride for the f32stage variant only (the f16 / f32pos text is unchanged).
+// noSG: adapters without `subgroups` (Safari 26.1). The per-key 4-lane sum of the partial dots goes
 // through workgroup memory: every lane writes its partials for the chunk's ≤ CH keys to Pd[li][jj], a barrier, then
 // (p[l] + p[l^1]) + (p[l^2] + p[l^3]) — the xor-1 / xor-2 butterfly's order — then the unchanged scale / Ss / max steps.
 // Pd = 128 × CH f32 (4 KB at CH 8; the f32stage variant at ≈ 25 KB + 4 KB stays under 32 KB).
@@ -294,7 +294,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   if (li == 0u) { outL[b] = red[0] + cbias[0]; }
 }`;
 
-// E780 (U16X, as SlimSAM's E757): in the gated f32 config (gemm32 + pos32s) f16 is STORAGE only (W, word table, Bs
+// (U16X, as SlimSAM's): in the gated f32 config (gemm32 + pos32s) f16 is STORAGE only (W, word table, Bs
 // tile; all math f32). Without 'shader-f16' (Chrome on Linux / NVIDIA) the same halves live in u32 pairs and are read
 // with the core builtin unpack2x16float — the buffers are byte-identical (Float16Array = packed little-endian halves).
 // Only for kernels built with f32 math; throws if any f16 use is left.

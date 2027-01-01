@@ -284,14 +284,16 @@ struct PiperEngine {
     NSUInteger off(const std::string& k) const { return (NSUInteger)tfmetal::tfw_require(offsets, k, missing_key); }
     NSUInteger off_opt(const std::string& k) const { return (NSUInteger)tfmetal::tfw_optional(offsets, k); }
 
-    void ensure_ph_buffers(int T_ph) {
-        if (T_ph <= cap_ph) return;
+    bool ensure_ph_buffers(int T_ph) {
+        if (T_ph <= cap_ph) return true;
         int cap = std::max(256, ((T_ph + 127) / 128) * 128);
         cap_ph = cap;
         id<MTLDevice> dev = ctx.device;
         bool dbg = (getenv("TF_PP_DEBUG") != nullptr);
-        auto mkP = [&](size_t bytes) { return [dev newBufferWithLength:std::max<size_t>(bytes, 256) options:(dbg ? MTLResourceStorageModeShared : MTLResourceStorageModePrivate)]; };
-        auto mkS = [&](size_t bytes) { return [dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModeShared]; };
+        bool full = false;
+        auto kept = [&](id<MTLBuffer> made) { full = full || !made; return made; };
+        auto mkP = [&](size_t bytes) { return kept([dev newBufferWithLength:std::max<size_t>(bytes, 256) options:(dbg ? MTLResourceStorageModeShared : MTLResourceStorageModePrivate)]); };
+        auto mkS = [&](size_t bytes) { return kept([dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModeShared]); };
 
         b_ids       = mkS((size_t)cap * sizeof(int));
         b_enc_x     = mkP((size_t)cap * D * 4);
@@ -312,16 +314,23 @@ struct PiperEngine {
         b_dp_z0     = mkS((size_t)2 * cap * 4);
         b_dp_z1     = mkP((size_t)2 * cap * 4);
         b_dp_dur    = mkS((size_t)cap * sizeof(int));
+        if (full) {
+            cap_ph = 0;  // the next call starts again
+            g_last_error = "No memory for the phonemes of Piper";
+        }
+        return !full;
     }
 
-    void ensure_mel_buffers(int T_mel) {
-        if (T_mel <= cap_mel) return;
+    bool ensure_mel_buffers(int T_mel) {
+        if (T_mel <= cap_mel) return true;
         int cap = std::max(256, ((T_mel + 255) / 256) * 256);
         cap_mel = cap;
         id<MTLDevice> dev = ctx.device;
         bool dbg = (getenv("TF_PP_DEBUG") != nullptr);
-        auto mkP = [&](size_t bytes) { return [dev newBufferWithLength:std::max<size_t>(bytes, 256) options:(dbg ? MTLResourceStorageModeShared : MTLResourceStorageModePrivate)]; };
-        auto mkS = [&](size_t bytes) { return [dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModeShared]; };
+        bool full = false;
+        auto kept = [&](id<MTLBuffer> made) { full = full || !made; return made; };
+        auto mkP = [&](size_t bytes) { return kept([dev newBufferWithLength:std::max<size_t>(bytes, 256) options:(dbg ? MTLResourceStorageModeShared : MTLResourceStorageModePrivate)]); };
+        auto mkS = [&](size_t bytes) { return kept([dev newBufferWithLength:std::max<size_t>(bytes, 256) options:MTLResourceStorageModeShared]); };
 
         b_aln_idx    = mkS((size_t)cap * sizeof(int));
         b_eps_z      = mkS((size_t)cap * D * 4);
@@ -355,6 +364,11 @@ struct PiperEngine {
         b_dec_h1    = mkP(max_stage_elems * 2);
         b_dec_poly  = mkP(max_poly_elems * 4);
         b_audio_out = mkS((size_t)cap * (size_t)hop_length * 4);
+        if (full) {
+            cap_mel = 0;  // the next call starts again
+            g_last_error = "No memory for the sound of Piper";
+        }
+        return !full;
     }
 
     MPSMatrixMultiplication* get_mps_mm(int M, int N, int K, bool is_f32 = false, bool beta_one = false) {
@@ -872,6 +886,10 @@ struct PiperEngine {
         pso_conv_post_tanh  = mk(@"pp_conv_post_tanh_f32");
 
         b_dummy = [ctx.device newBufferWithLength:256 options:MTLResourceStorageModePrivate];
+        if (!b_dummy) {
+            g_last_error = "No memory for the buffers of Piper";
+            return false;
+        }
         tfmetal::save_archive(ctx);
         return ok && pso_gemm_f16_64x64 != nil && pso_conv_post_tanh != nil;
     }
@@ -890,7 +908,7 @@ struct PiperEngine {
             if (n_ids <= 0) { last_n_samples = 0; return 0; }
             using clk = std::chrono::steady_clock;
 
-            ensure_ph_buffers(n_ids);
+            if (!ensure_ph_buffers(n_ids)) return -1;
             memcpy([b_ids contents], phoneme_ids, (size_t)n_ids * sizeof(int));
 
             // Prepare dp initial noise z[2, T_ph] with dp.flows.8 Flip already applied:
@@ -1124,7 +1142,7 @@ struct PiperEngine {
                 T_mel += d;
             }
             if (T_mel < 1) T_mel = 1;
-            ensure_mel_buffers(T_mel);
+            if (!ensure_mel_buffers(T_mel)) return -1;
 
             int* aln_ptr = (int*)[b_aln_idx contents];
             int pos = 0;

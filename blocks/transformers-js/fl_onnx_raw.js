@@ -1,4 +1,4 @@
-// E1116 (run 346): ONNX initializer reader that keeps f16 tensors raw (MIT, tinyfused lab). Same records as
+// ONNX initializer reader that keeps f16 tensors raw (MIT, tinyfused lab). Same records as
 // fl_onnx_inits.js parseOnnx(u8, f16patch) — { named, anon, order, map, unmapped } — but every type-10 record carries
 // raw16 (Uint16Array, a view when 2-aligned) and fix (the patch list), and its .data (f32, widened + patched exactly as
 // parseOnnx does) is computed lazily on first access, so only the small tensors (biases, LN, positions) are widened on

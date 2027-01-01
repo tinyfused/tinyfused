@@ -1,4 +1,4 @@
-// tinyfused embedders — one entry point for both backends (v0.5 development, E271).
+// tinyfused embedders — one entry point for both backends (v0.5 development).
 // SPDX-License-Identifier: MIT
 // Experimental; built by an autonomous AI agent (see README).
 //
@@ -11,7 +11,7 @@
 //
 // 'auto' uses WebGPU when the browser has it and the adapter offers shader-f16 and subgroups; otherwise it runs the
 // CPU path (WebAssembly SIMD; threads when the page is cross-origin isolated, one thread otherwise) for all four
-// models (bge-base-en-v1.5 on the CPU since E279: weights 'q4' (default; the same q4f16 file and f16 values as the
+// models (bge-base-en-v1.5 on the CPU with weights 'q4' (default; the same q4f16 file and f16 values as the
 // GPU's 'q4gpu', which is accepted as an alias) or 'fp16').
 // Only a missing capability triggers the fallback; any other load error (network, storage) is thrown as it is.
 // The two backends give the same vectors within float tolerance (GPU: f16 math; CPU: f32), not bit-identical ones.
@@ -23,10 +23,10 @@ import { loadEmbedderWasm, MODELS as WASM_MODELS } from './embedder_wasm_v3.js';
 export const VERSION = '0.6.0-dev';
 // v0.6-dev: paraphrase-multilingual-MiniLM-L12-v2 is WebGPU-only for now (no WASM_WEIGHTS entry → the CPU path refuses
 // it with a plain error); the CPU path (embedder_wasm_v3 runs 12 × 384 already) is added only after it is gated on D.
-// CPU-path weights that pass the two-split gate (E254 / E271 fp16 and u8, E272 t8); default = the GPU default when allowed
-// E274: MiniLM t8 gated on D too; defaults t8 on both backends for the three small models
-// E279: bge-base q4 / fp16 gated on D (E279c)
-export const WASM_WEIGHTS = { 'all-MiniLM-L6-v2': ['t8', 'fp16', 'u8'], 'bge-small-en-v1.5': ['t8', 'fp16'], 'multilingual-e5-small': ['t8', 'fp16'], 'bge-base-en-v1.5': ['q4', 'fp16'], 'paraphrase-multilingual-MiniLM-L12-v2': ['fp16'] /* E526 dev: ungated on D */ };
+// CPU-path weights that pass the two-split gate (fp16 and u8, t8); default = the GPU default when allowed
+// MiniLM t8 gated on D too; defaults t8 on both backends for the three small models
+// bge-base q4 / fp16 gated on D
+export const WASM_WEIGHTS = { 'all-MiniLM-L6-v2': ['t8', 'fp16', 'u8'], 'bge-small-en-v1.5': ['t8', 'fp16'], 'multilingual-e5-small': ['t8', 'fp16'], 'bge-base-en-v1.5': ['q4', 'fp16'], 'paraphrase-multilingual-MiniLM-L12-v2': ['fp16'] /* dev: ungated on D */ };
 const WASM_ALIAS = { q4gpu: 'q4' };
 export { GPU_WEIGHTS, GPU_DEFAULT };
 

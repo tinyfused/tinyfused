@@ -12,9 +12,12 @@ It has zero runtime dependencies. It is ESM, MIT-licensed, and ships TypeScript 
 
 ## Entrypoints
 
+Import model runners from `@tinyfused/webgpu-core/plan90` or `@tinyfused/webgpu-core/plan90/wasm`.
+The main entry point loads only the shared building blocks.
+
 | Import | Contents | Needs lib `dom` (TypeScript) |
 |---|---|---|
-| `@tinyfused/webgpu-core` | kernel generators, runtime and model engines | yes |
+| `@tinyfused/webgpu-core` | kernel generators, WebGPU runtime and WASM SIMD core | yes |
 | `@tinyfused/webgpu-core/wgsl` | kernel generators, `*Params()` helpers, Q8_0 / Q4_0 packers, binary16 helpers | no |
 | `@tinyfused/webgpu-core/runtime` | `CommandBatch`, `ScratchArena`, `BindGroupCache`, `PipelineCache`, `GpuContext`, `requestCoreDevice`, `watchDeviceLost` | yes |
 | `@tinyfused/webgpu-core/wasm` | `createSimdCore` / `loadSimdCore`: `dot`, `gemv`, `conv1d`, `layernorm`, `fft` | no |

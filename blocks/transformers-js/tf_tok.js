@@ -1,6 +1,6 @@
-// tf_tok.js — exact fast path for the mxbai-rerank-xsmall-v1 tokenizer call (E785).
+// tf_tok.js — exact fast path for the mxbai-rerank-xsmall-v1 tokenizer call.
 // SPDX-License-Identifier: MIT
-// The model's tokenizer.json (E785a): normalizer = Strip → Precompiled (spm charsmap) → Replace(" {2,}" → " ");
+// The model's tokenizer.json: normalizer = Strip → Precompiled (spm charsmap) → Replace(" {2,}" → " ");
 // pre-tokenizer = Metaspace("▁", prepend always) — pieces are the space-separated words, each prefixed with "▁";
 // model = Unigram (no byte fallback); post-processor = [CLS] A [SEP] (B [SEP]) with type ids 0 / 1; padding right, id 0.
 // Unigram runs per piece, so ids(text) = concat over its words of ids(word). Each unique word is encoded ONCE by the
@@ -10,7 +10,7 @@
 // 'longest', truncation: true | false } where no truncation is needed (total ≤ max), arrays or single strings. Anything
 // else → the original _call. Output: the original's Tensor class, int64, same keys / dims as the original.
 const ASCII = /^[\x20-\x7e]*$/;
-// maxLen 500 = tokenizer.json's truncation max_length (E785a; transformers.js may use model_max_length instead) → any
+// maxLen 500 = tokenizer.json's truncation max_length (transformers.js may use model_max_length instead) → any
 // row longer than the smaller of the two goes to the original, whatever the truncation option.
 export function patchTokenizer(tok, T, { maxLen = 500, cacheMax = 200000 } = {}) {
   const orig = tok._call.bind(tok);
@@ -18,7 +18,7 @@ export function patchTokenizer(tok, T, { maxLen = 500, cacheMax = 200000 } = {})
   const status = { fast: 0, original: 0, fallbacks: [], cache_size: 0 };
   const words = (t) => { const s = t.trim(); if (!s.length || !ASCII.test(s) || s.includes('[')) return null; return s.split(/ +/); };
   const encWords = (W) => { const out = []; for (const w of W) { let ids = cache.get(w); if (!ids) { ids = Array.from(tok.encode(w, { add_special_tokens: false }), Number); if (cache.size >= cacheMax) cache.clear(); cache.set(w, ids); } for (const x of ids) out.push(x); } return out; };
-  // E785 r2: a text outside the word scope (non-ASCII, "[", empty) is encoded WHOLE by the original's own encode (the
+  // r2: a text outside the word scope (non-ASCII, "[", empty) is encoded WHOLE by the original's own encode (the
   // sequence is normalised / split / encoded independently of its pair partner), memoised per text.
   const tcache = new Map();
   const encText = (t) => { const W = words(t); if (W) return encWords(W); let ids = tcache.get(t); if (!ids) { ids = Array.from(tok.encode(t, { add_special_tokens: false }), Number); if (tcache.size >= 20000) tcache.clear(); tcache.set(t, ids); status.whole_text++; } return ids; };
@@ -39,7 +39,7 @@ export function patchTokenizer(tok, T, { maxLen = 500, cacheMax = 200000 } = {})
       if (A.length > 1 && padding === false) return fb('batch without padding', args);
       const rows = [];
       for (let i = 0; i < A.length; i++) {
-        if (!A[i].trim() || (B && !B[i].trim())) return fb('empty text', args); // E785 r3: the original's empty-sequence handling differs (edge gate)
+        if (!A[i].trim() || (B && !B[i].trim())) return fb('empty text', args); // r3: the original's empty-sequence handling differs (edge gate)
         const ia = encText(A[i]); let row, tt;
         if (B) { const ib = encText(B[i]);
           row = [1, ...ia, 2, ...ib, 2]; tt = new Array(ia.length + 2).fill(0).concat(new Array(ib.length + 1).fill(1)); }

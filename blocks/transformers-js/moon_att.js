@@ -1,6 +1,6 @@
-// Moonshine encoder attention as GEMMs (E363): S = (RoPE(Q)·s) · RoPE(K)ᵀ per head, row softmax in place, O = P · V.
+// Moonshine encoder attention as GEMMs: S = (RoPE(Q)·s) · RoPE(K)ᵀ per head, row softmax in place, O = P · V.
 // Same 64×64 tile as moon_enc.js gemm; shapes from a uniform {T, Tp (T rounded up to 64), KPv (T rounded up to 8),
-// x = the clip's first row in stacked QKV / O (E376; 0 for a single clip)}.
+// x = the clip's first row in stacked QKV / O (0 for a single clip)}.
 // Buffers: QKV [T][1248]; KT [8][56][Tp] (rows 52..55 stay zero); Vp [8][Tp][64] (cols 52..63 stay zero); S [8][Tp][Tp].
 // SPDX-License-Identifier: MIT
 const SCALE = (1 / Math.sqrt(52)).toPrecision(9);

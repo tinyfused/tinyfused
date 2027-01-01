@@ -181,6 +181,17 @@ struct GraphSlot {
 static inline void free_dev(void*& p) { if (p) { cudaFree(p); p = nullptr; } }
 static inline void free_pin(void*& p) { if (p) { cudaFreeHost(p); p = nullptr; } }
 
+// Allocations that belong together. After the first failure the others are not tried, and their pointers stay null.
+struct Room {
+    cudaError_t err = cudaSuccess;
+    void card(void*& p, size_t bytes)   { if (err == cudaSuccess && (err = cudaMalloc(&p, bytes)) != cudaSuccess) p = nullptr; }
+    void pinned(void*& p, size_t bytes) { if (err == cudaSuccess && (err = cudaMallocHost(&p, bytes)) != cudaSuccess) p = nullptr; }
+    bool made(const char* what) const {
+        if (err != cudaSuccess) g_last_error = std::string("No memory for ") + what + ": " + cudaGetErrorString(err);
+        return err == cudaSuccess;
+    }
+};
+
 static bool parse_fl_json(
     const std::string& json_path,
     std::unordered_map<std::string, int>& cfg_ints,
@@ -586,70 +597,72 @@ struct Florence2CudaEngine {
         }
 
         // Allocate device & pinned buffers
+        Room room;
         size_t img_pix = (size_t)image_size * image_size;
-        cudaMalloc(&d_nchw_in,  img_pix * 3 * 4);
-        cudaMallocHost(&h_nchw_pin, img_pix * 3 * 4);
-        cudaMalloc(&d_img_nhwc, img_pix * 3 * 4);
+        room.card(d_nchw_in,  img_pix * 3 * 4);
+        room.pinned(h_nchw_pin, img_pix * 3 * 4);
+        room.card(d_img_nhwc, img_pix * 3 * 4);
 
         size_t max_vis_elems = (size_t)stages[0].N * stages[0].dim;
-        cudaMalloc(&d_res_a,        max_vis_elems * 4);
-        cudaMalloc(&d_res_b,        max_vis_elems * 4);
-        cudaMalloc(&d_xnorm,        max_vis_elems * 2);
-        cudaMalloc(&d_attn_out,     max_vis_elems * 2);
-        cudaMalloc(&d_vis_ff,       max_vis_elems * 4 * 2);
+        room.card(d_res_a,        max_vis_elems * 4);
+        room.card(d_res_b,        max_vis_elems * 4);
+        room.card(d_xnorm,        max_vis_elems * 2);
+        room.card(d_attn_out,     max_vis_elems * 2);
+        room.card(d_vis_ff,       max_vis_elems * 4 * 2);
         size_t chan_parts = 0, chan_groups = 0;  // of 32 x 32 scores
         for (int s = 0; s < 4; ++s) {
             chan_parts  = std::max(chan_parts, (size_t)stages[s].groups * kChanSplits[s]);
             chan_groups = std::max(chan_groups, (size_t)stages[s].groups);
         }
-        cudaMalloc(&d_chan_part,    chan_parts * 1024 * 4);
-        cudaMalloc(&d_chan_attn,    chan_groups * 1024 * 2);
-        cudaMalloc(&d_img_577,      577 * stages[3].dim * 2);
-        cudaMalloc(&d_img_features, 577 * proj_dim * 4);
+        room.card(d_chan_part,    chan_parts * 1024 * 4);
+        room.card(d_chan_attn,    chan_groups * 1024 * 2);
+        room.card(d_img_577,      577 * stages[3].dim * 2);
+        room.card(d_img_features, 577 * proj_dim * 4);
 
-        cudaMalloc(&d_enc_prompt,   512 * 4);
-        cudaMallocHost(&h_enc_prompt_pin, 512 * 4);
-        cudaMalloc(&d_enc_res,      (size_t)kMaxEncLen * D * 4);
-        cudaMalloc(&d_enc_f16,      (size_t)kMaxEncLen * D * 2);
-        cudaMalloc(&d_enc_ff,       (size_t)kMaxEncLen * d_ff * 2);
-        cudaMalloc(&d_enc_attn,     (size_t)kMaxEncLen * D * 2);
+        room.card(d_enc_prompt,   512 * 4);
+        room.pinned(h_enc_prompt_pin, 512 * 4);
+        room.card(d_enc_res,      (size_t)kMaxEncLen * D * 4);
+        room.card(d_enc_f16,      (size_t)kMaxEncLen * D * 2);
+        room.card(d_enc_ff,       (size_t)kMaxEncLen * d_ff * 2);
+        room.card(d_enc_attn,     (size_t)kMaxEncLen * D * 2);
 
         xkv_f16_layer_bytes = (size_t)H * kMaxEncLen * Dh * 2;
         xkv_q8_layer_bytes  = (size_t)H * kMaxEncLen * Dh;
         xkv_s8_layer_bytes  = (size_t)H * kMaxEncLen * 2 * 2;
-        cudaMalloc(&d_xK_f16, (size_t)n_dec * xkv_f16_layer_bytes);
-        cudaMalloc(&d_xV_f16, (size_t)n_dec * xkv_f16_layer_bytes);
-        cudaMalloc(&d_xK_q8,  (size_t)n_dec * xkv_q8_layer_bytes);
-        cudaMalloc(&d_xK_s8,  (size_t)n_dec * xkv_s8_layer_bytes);
-        cudaMalloc(&d_xV_q8,  (size_t)n_dec * xkv_q8_layer_bytes);
-        cudaMalloc(&d_xV_s8,  (size_t)n_dec * xkv_s8_layer_bytes);
+        room.card(d_xK_f16, (size_t)n_dec * xkv_f16_layer_bytes);
+        room.card(d_xV_f16, (size_t)n_dec * xkv_f16_layer_bytes);
+        room.card(d_xK_q8,  (size_t)n_dec * xkv_q8_layer_bytes);
+        room.card(d_xK_s8,  (size_t)n_dec * xkv_s8_layer_bytes);
+        room.card(d_xV_q8,  (size_t)n_dec * xkv_q8_layer_bytes);
+        room.card(d_xV_s8,  (size_t)n_dec * xkv_s8_layer_bytes);
 
         self_kv_layer_bytes = (size_t)kMaxBeams * H * kMaxDecCtx * Dh * 2;
-        cudaMalloc(&d_self_K, (size_t)n_dec * self_kv_layer_bytes);
-        cudaMalloc(&d_self_V, (size_t)n_dec * self_kv_layer_bytes);
+        room.card(d_self_K, (size_t)n_dec * self_kv_layer_bytes);
+        room.card(d_self_V, (size_t)n_dec * self_kv_layer_bytes);
 
         int max_dec_rows = 64;
-        cudaMalloc(&d_dec_res,    (size_t)max_dec_rows * D * 4);
-        cudaMalloc(&d_dec_q,      (size_t)max_dec_rows * D * 4);
-        cudaMalloc(&d_dec_attn,   (size_t)max_dec_rows * D * 4);
-        cudaMalloc(&d_dec_ff,     (size_t)max_dec_rows * d_ff * 4);
-        cudaMalloc(&d_xattn_part, (size_t)max_dec_rows * H * kXAttnSplit * 66 * 4);
-        cudaMalloc(&d_logits,     (size_t)kMaxBeams * vocab * 4);
-        cudaMalloc(&d_cand_lp,    (size_t)kMaxBeams * 16 * 4);
-        cudaMalloc(&d_cand_tok,   (size_t)kMaxBeams * 16 * 4);
+        room.card(d_dec_res,    (size_t)max_dec_rows * D * 4);
+        room.card(d_dec_q,      (size_t)max_dec_rows * D * 4);
+        room.card(d_dec_attn,   (size_t)max_dec_rows * D * 4);
+        room.card(d_dec_ff,     (size_t)max_dec_rows * d_ff * 4);
+        room.card(d_xattn_part, (size_t)max_dec_rows * H * kXAttnSplit * 66 * 4);
+        room.card(d_logits,     (size_t)kMaxBeams * vocab * 4);
+        room.card(d_cand_lp,    (size_t)kMaxBeams * 16 * 4);
+        room.card(d_cand_tok,   (size_t)kMaxBeams * 16 * 4);
 
-        cudaMalloc(&d_state, sizeof(DecState));
-        cudaMallocHost(&h_state_pin, sizeof(DecState));
-        cudaMalloc(&d_dec_prompt, 64 * 4);
-        cudaMallocHost(&h_dec_prompt_pin, 64 * 4);
+        room.card(d_state, sizeof(DecState));
+        room.pinned(h_state_pin, sizeof(DecState));
+        room.card(d_dec_prompt, 64 * 4);
+        room.pinned(h_dec_prompt_pin, 64 * 4);
         // Zero-initialized lock-free split-K self-reset arrival counters (n_dec layers * max_bblk * H)
         size_t ctr_count = (size_t)n_dec * 64 * (size_t)H;
-        cudaMalloc(&d_xattn_arrived, ctr_count * sizeof(int));
+        room.card(d_xattn_arrived, ctr_count * sizeof(int));
+        if (!room.made("the model's buffers")) return false;
         cudaMemsetAsync(d_xattn_arrived, 0, ctr_count * sizeof(int), ctx.stream);
 
         // Opt-in: BF12 (rounded) or FP14 (bit-exact) decoder weights, compressed on the GPU at load time
         if (fp16_comp_mode == 1 || fp16_comp_mode == 2) {
-            build_compressed_dec_weights(fp16_comp_mode);
+            if (!build_compressed_dec_weights(fp16_comp_mode)) return false;
         }
         prepare_step();
 
@@ -737,16 +750,19 @@ struct Florence2CudaEngine {
         return false;
     }
 
-    void compress_one_matrix(uint64_t f16_off, int N, int K, int mode) {
-        if ((K & 255) != 0 || f16_off == 0) return;
-        if (comp_weights.count(f16_off)) return;
+    // False if the card has no memory for it.
+    bool compress_one_matrix(uint64_t f16_off, int N, int K, int mode) {
+        if ((K & 255) != 0 || f16_off == 0) return true;
+        if (comp_weights.count(f16_off)) return true;
         const void* dW = wptr(f16_off);
         int total = N * K;
         int nbins = (mode == 2) ? 256 : 32;
         int win   = (mode == 2) ? 15  : 7;
 
-        unsigned int* d_hist = nullptr;
-        cudaMalloc(&d_hist, (size_t)nbins * sizeof(unsigned int));
+        Room room;
+        void* d_hist = nullptr;
+        room.card(d_hist, (size_t)nbins * sizeof(unsigned int));
+        if (!d_hist) return room.made("compressed weights");
         cudaMemsetAsync(d_hist, 0, (size_t)nbins * sizeof(unsigned int), ctx.stream);
         void* hargs[] = { &dW, &d_hist, &total };
         launch(mode == 2 ? fn_bf12_hist : fn_fp14_hist, 256, 1, 1, 256, 1, 1, hargs);
@@ -763,8 +779,9 @@ struct Florence2CudaEngine {
             if (s > best_cov) { best_cov = s; best_base = (uint32_t)b; }
         }
 
-        uint32_t* d_rcnt = nullptr;
-        cudaMalloc(&d_rcnt, (size_t)N * sizeof(uint32_t));
+        void* d_rcnt = nullptr;
+        room.card(d_rcnt, (size_t)N * sizeof(uint32_t));
+        if (!d_rcnt) return room.made("compressed weights");
         void* cargs[] = { &dW, &d_rcnt, &N, &K, &best_base };
         launch(mode == 2 ? fn_bf12_count : fn_fp14_count, (uint32_t)((N + 3) / 4), 1, 1, 128, 1, 1, cargs);
         std::vector<uint32_t> h_cnt((size_t)N, 0u);
@@ -778,11 +795,15 @@ struct Florence2CudaEngine {
 
         CompWeight cw;
         cw.mode = mode; cw.N = N; cw.K = K; cw.exp_base = best_base; cw.n_esc = n_esc;
-        cudaMalloc(&cw.d_plane0, (size_t)N * K);
-        cudaMalloc(&cw.d_plane1, (size_t)N * (K >> 3) * sizeof(uint32_t));
-        if (mode == 1) cudaMalloc(&cw.d_plane2, (size_t)N * (K >> 3) * sizeof(uint16_t));
-        cudaMalloc(&cw.d_esc_off, ((size_t)N + 1) * sizeof(uint32_t));
-        cudaMalloc(&cw.d_esc_kv,  (size_t)std::max(1u, n_esc) * sizeof(uint32_t));
+        room.card(cw.d_plane0, (size_t)N * K);
+        room.card(cw.d_plane1, (size_t)N * (K >> 3) * sizeof(uint32_t));
+        if (mode == 1) room.card(cw.d_plane2, (size_t)N * (K >> 3) * sizeof(uint16_t));
+        room.card(cw.d_esc_off, ((size_t)N + 1) * sizeof(uint32_t));
+        room.card(cw.d_esc_kv,  (size_t)std::max(1u, n_esc) * sizeof(uint32_t));
+        if (room.err != cudaSuccess) {
+            for (void** p : { &cw.d_plane0, &cw.d_plane1, &cw.d_plane2, &cw.d_esc_off, &cw.d_esc_kv }) free_dev(*p);
+            return room.made("compressed weights");
+        }
         cudaMemcpyAsync(cw.d_esc_off, h_off.data(), ((size_t)N + 1) * sizeof(uint32_t), cudaMemcpyHostToDevice, ctx.stream);
 
         if (mode == 2) {
@@ -794,39 +815,45 @@ struct Florence2CudaEngine {
         }
         cudaStreamSynchronize(ctx.stream);
         comp_weights.emplace(f16_off, cw);
+        return true;
     }
 
-    void build_compressed_dec_weights(int mode) {
-        compress_one_matrix(o_shared_f16, vocab, D, mode);
+    bool build_compressed_dec_weights(int mode) {
+        if (!compress_one_matrix(o_shared_f16, vocab, D, mode)) return false;
         for (int l = 0; l < n_dec; ++l) {
             const DecLayerOff& lay = dec_L[l];
-            compress_one_matrix(lay.sa_qkv_f16, 3 * D, D, mode);
-            compress_one_matrix(lay.sa_out_f16, D, D, mode);
-            compress_one_matrix(lay.xa_q_f16,   D, D, mode);
-            compress_one_matrix(lay.xa_out_f16, D, D, mode);
-            compress_one_matrix(lay.fc1_f16,    d_ff, D, mode);
-            compress_one_matrix(lay.fc2_f16,    D, d_ff, mode);
+            if (!compress_one_matrix(lay.sa_qkv_f16, 3 * D, D, mode) ||
+                !compress_one_matrix(lay.sa_out_f16, D, D, mode) ||
+                !compress_one_matrix(lay.xa_q_f16,   D, D, mode) ||
+                !compress_one_matrix(lay.xa_out_f16, D, D, mode) ||
+                !compress_one_matrix(lay.fc1_f16,    d_ff, D, mode) ||
+                !compress_one_matrix(lay.fc2_f16,    D, d_ff, mode)) return false;
         }
+        return true;
     }
 
-    void ensure_resize_bufs(int src_h, int src_w) {
+    bool ensure_resize_bufs(int src_h, int src_w) {
+        Room room;
         size_t need_rgb = (size_t)src_h * src_w * 3;
         if (need_rgb > cap_rgb_bytes) {
             cap_rgb_bytes = std::max(need_rgb, (size_t)2048 * 2048 * 3);
             free_dev(d_rgb_in); free_pin(h_rgb_pin);
-            cudaMalloc(&d_rgb_in, cap_rgb_bytes);
-            cudaMallocHost(&h_rgb_pin, cap_rgb_bytes);
+            room.card(d_rgb_in, cap_rgb_bytes);
+            room.pinned(h_rgb_pin, cap_rgb_bytes);
+            if (!h_rgb_pin) cap_rgb_bytes = 0;
         }
         size_t need_tmp = (size_t)src_h * image_size * 3 * 4;
         if (need_tmp > cap_tmp_resize_bytes) {
             cap_tmp_resize_bytes = std::max(need_tmp, (size_t)2048 * image_size * 3 * 4);
             free_dev(d_resize_tmp);
-            cudaMalloc(&d_resize_tmp, cap_tmp_resize_bytes);
+            room.card(d_resize_tmp, cap_tmp_resize_bytes);
+            if (!d_resize_tmp) cap_tmp_resize_bytes = 0;
         }
+        return room.made("the photo");
     }
 
-    void encode_preprocess_rgb(const uint8_t* rgb, int src_h, int src_w) {
-        ensure_resize_bufs(src_h, src_w);
+    bool encode_preprocess_rgb(const uint8_t* rgb, int src_h, int src_w) {
+        if (!ensure_resize_bufs(src_h, src_w)) return false;
         size_t nbytes = (size_t)src_h * src_w * 3;
         std::memcpy(h_rgb_pin, rgb, nbytes);
         cudaMemcpyAsync(d_rgb_in, h_rgb_pin, nbytes, cudaMemcpyHostToDevice, ctx.stream);
@@ -840,11 +867,12 @@ struct Florence2CudaEngine {
             void* args[] = { &d_resize_tmp, &d_img_nhwc, &rp };
             launch(fn_resize_v_norm, ((uint32_t)image_size + 15) / 16, ((uint32_t)image_size + 15) / 16, 1, 16, 16, 1, args);
         }
+        return true;
     }
 
     int preprocess_rgb(const uint8_t* rgb, int src_h, int src_w, float* out_nhwc, double* out_ms) {
         auto t0 = std::chrono::steady_clock::now();
-        encode_preprocess_rgb(rgb, src_h, src_w);
+        if (!encode_preprocess_rgb(rgb, src_h, src_w)) return -1;
         size_t nbytes = (size_t)image_size * image_size * 3 * 4;
         if (out_nhwc) {
             cudaMemcpyAsync(out_nhwc, d_img_nhwc, nbytes, cudaMemcpyDeviceToHost, ctx.stream);
@@ -1025,7 +1053,7 @@ struct Florence2CudaEngine {
             void* args[] = { &borrowed, &d_img_nhwc, &hw };
             launch(borrowed_f16 ? fn_nchw_f16_to_nhwc : fn_nchw_to_nhwc, ((uint32_t)hw + 255) / 256, 1, 1, 256, 1, 1, args);
         } else if (rgb) {
-            encode_preprocess_rgb(rgb, src_h, src_w);
+            if (!encode_preprocess_rgb(rgb, src_h, src_w)) return -1;
         } else if (nchw_f32) {
             size_t nb = (size_t)hw * 3 * 4;
             std::memcpy(h_nchw_pin, nchw_f32, nb);

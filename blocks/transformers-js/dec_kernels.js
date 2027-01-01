@@ -24,7 +24,7 @@ const GATE = `if (li == 0u) { w_t = st[0]; w_d = st[1]; }
 // GEMV y = epi(x · W): x f32 [K], W f16 [K][N]. WG 256 = 16 column-vec4 groups × 16 k-slices → 64 columns per WG.
 // epi: bias (B f32 [N]), act 'gelu', resid (y += v), kvT (also write v into cache row t: Kc[t][n], for the self K / V).
 // Dispatch (N / 64).
-// ln (E128): eps → the input is the residual stream (binding 0, [384]) and each WG first computes its LayerNorm
+// ln: eps → the input is the residual stream (binding 0, [384]) and each WG first computes its LayerNorm
 // (G binding 4, B binding 5) into workgroup memory with ln1's exact reduction tree and expressions (K must be 384).
 export function gemv({ K, N, bias = false, act = 'none', resid = false, w32 = false, legacy = false, ln = null }) {
   if (ln !== null && K !== 384) throw new Error('gemv ln needs K 384');
@@ -57,7 +57,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   let c = li % 16u; let kg = li / 16u; let col4 = wg.x * 16u + c;
   var acc = vec4f(0.0);
   ${legacy ? `for (var k = kg; k < ${K}u; k += 16u) { acc += ${ln === null ? 'x' : 'xs'}[k] * vec4f(W[k * ${N / 4}u + col4]); }`
-    : `for (var i = 0u; i < ${K / 16}u; i++) { let k = kg + 16u * i; acc += ${ln === null ? 'x' : 'xs'}[k] * vec4f(W[k * ${N / 4}u + col4]); }`}   // E125: constant trip (E124 lesson), same order
+    : `for (var i = 0u; i < ${K / 16}u; i++) { let k = kg + 16u * i; acc += ${ln === null ? 'x' : 'xs'}[k] * vec4f(W[k * ${N / 4}u + col4]); }`}   // constant trip, same order
   red[li] = acc;
   workgroupBarrier();
   for (var s = 128u; s >= 16u; s >>= 1u) { if (li < s) { red[li] += red[li + s]; } workgroupBarrier(); }
@@ -139,8 +139,8 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
 // 4 key lanes for PV; scores: thread j-lane computes full 64-dim dots for its keys. Dispatch (6, NC).
 // kv32: K / V come from the fused cross GEMM's f32 output KV [rows][768] = K | V (bind it twice); else f16 [1500][384]
 // each. Index macros below.
-// E127: constant-trip loops (same visiting / summation order); legacy = the old j-bounded loops.
-// E127 verdict: no gain (0.080 vs 0.079 ms) → the legacy form stays the default.
+// constant-trip loops (same visiting / summation order); legacy = the old j-bounded loops.
+// verdict: no gain (0.080 vs 0.079 ms) → the legacy form stays the default.
 export const crossAttn = (qscale, NC, kv32 = false, legacy = true) => /* wgsl */ `
 enable f16;
 @group(0) @binding(0) var<storage, read> q: array<f32>;
@@ -200,7 +200,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
 
 // logits = x · Eᵀ (E f16 [51864][384], the tied embedding): one thread per 4 tokens? No — one WG (256) per 64 tokens:
 // 4 threads per token (96 dims each), shuffle-free reduce in workgroup memory. Writes logits f32. Dispatch (ceil(V / 64)).
-// E124e: the loop must have a CONSTANT trip count (k < 24u, c = part · 24 + k): the old bounds-dependent form
+// the loop must have a CONSTANT trip count (k < 24u, c = part · 24 + k): the old bounds-dependent form
 // (c from part · 24 to part · 24 + 24) ran 1.03 ms vs 0.68 ms — same summation order (bitwise). legacy = old form.
 export const logits = (V, e32 = false, legacy = false) => /* wgsl */ `
 enable f16;
@@ -221,7 +221,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   if (part == 0u && tok < ${V}u) { lg[tok] = red[li] + red[li + 1u] + red[li + 2u] + red[li + 3u]; }
 }`;
 
-// E129: logits + per-WG masked argmax (legacy semantics: start −3e38 / 0xffffffff, strict >, ascending ids → ties to the
+// logits + per-WG masked argmax (legacy semantics: start −3e38 / 0xffffffff, strict >, ascending ids → ties to the
 // lowest id; mask bit 1 always, bit 2 at the first free position). Writes lg as before plus partials pv / pi [ceil(V/64)].
 export const logitsArg = (V, firstFree, e32 = false) => /* wgsl */ `
 enable f16;
@@ -253,7 +253,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   workgroupBarrier();
   if (li == 0u) { var b = -3.0e38; var bix = 0xffffffffu; for (var j = 0u; j < 64u; j++) { let v = bv[j]; if (v > b) { b = v; bix = bi[j]; } } pv[wg.x] = b; pi[wg.x] = bix; }
 }`;
-// E129: final pick over NP partials (ascending WG index = ascending ids), same state update as pick. One WG of 256.
+// final pick over NP partials (ascending WG index = ascending ids), same state update as pick. One WG of 256.
 export const pickPart = (NP, eos, maxT) => /* wgsl */ `
 @group(0) @binding(0) var<storage, read> pv: array<f32>;
 @group(0) @binding(1) var<storage, read> pi: array<u32>;
@@ -280,7 +280,7 @@ fn main(@builtin(local_invocation_index) li: u32) {
 // of 1024. Dispatch (1).
 // st[3] = nForced: ids[0 .. nForced − 1] are preset (decoder_start, no-timestamps — or a whole sequence for GPU
 // teacher forcing); steps at t + 1 < nForced keep them.
-// E127 verdict: the constant-trip form is SLOWER here (0.134 vs 0.124 ms) → legacy form is the default again.
+// verdict: the constant-trip form is SLOWER here (0.134 vs 0.124 ms) → legacy form is the default again.
 export const pick = (V, eos, firstFree, maxT, legacy = true) => /* wgsl */ `
 @group(0) @binding(0) var<storage, read> lg: array<f32>;
 @group(0) @binding(1) var<storage, read> mask: array<u32>;
@@ -293,7 +293,7 @@ fn main(@builtin(local_invocation_index) li: u32) {
   ${GATE}
   let t = t_; let first = t + 1u == ${firstFree}u;
   var b = -3.0e38; var bix = 0xffffffffu;
-  ${legacy ? `for (var v = li; v < ${V}u; v += 256u) {` : `for (var i = 0u; i < ${Math.ceil(V / 256)}u; i++) {   // E125: constant trip, same visiting order
+  ${legacy ? `for (var v = li; v < ${V}u; v += 256u) {` : `for (var i = 0u; i < ${Math.ceil(V / 256)}u; i++) {   // constant trip, same visiting order
     let v = li + 256u * i; if (v >= ${V}u) { break; }`}
     let mk = mask[v]; if ((mk & 1u) != 0u || (first && (mk & 2u) != 0u)) { continue; }
     let x = lg[v]; if (x > b) { b = x; bix = v; }

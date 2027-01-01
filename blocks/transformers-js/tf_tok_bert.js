@@ -1,11 +1,11 @@
-// tf_tok_bert.js — exact fast path for the BERT WordPiece tokenizer call of cross-encoder/ms-marco-MiniLM-L6-v2 (E806).
+// tf_tok_bert.js — exact fast path for the BERT WordPiece tokenizer call of cross-encoder/ms-marco-MiniLM-L6-v2.
 // SPDX-License-Identifier: MIT
-// tokenizer.json (E804a): BertNormalizer (clean_text, lowercase, CJK spacing) → BertPreTokenizer (whitespace +
+// tokenizer.json: BertNormalizer (clean_text, lowercase, CJK spacing) → BertPreTokenizer (whitespace +
 // punctuation) → WordPiece → TemplateProcessing [CLS] A [SEP] (B [SEP]), type ids 0 / 1. U+0020 is a pre-token boundary
 // for every input and the normaliser acts per character, so ids(text) = concat over its space-separated chunks of
 // ids(chunk); each unique chunk is encoded ONCE by the original's own encode() and memoised (WordPiece is never
 // re-implemented). Texts containing "[" (added-token strings) are encoded whole by the original. Truncation as the
-// original does it (E804a, 1247 / 1247 rows): the full row is cut to model_max_length from the end. Padding right.
+// original does it (1247 / 1247 rows): the full row is cut to model_max_length from the end. Padding right.
 // Scope: options exactly { text_pair?, padding: true | 'longest' | false, truncation: true | false | null }, ≤ 64 rows,
 // non-empty texts; a row over the max with truncation not true → the original. Anything else → the original _call.
 export function patchTokenizerBert(tok, T, { cacheMax = 400000 } = {}) {
@@ -18,7 +18,7 @@ export function patchTokenizerBert(tok, T, { cacheMax = 400000 } = {}) {
   const cache = new Map(), tcache = new Map();
   const status = { fast: 0, original: 0, whole_text: 0, fallbacks: [], cache_size: 0 };
   const encChunk = (w) => { let ids = cache.get(w); if (!ids) { ids = Array.from(tok.encode(w, { add_special_tokens: false }), Number); if (cache.size >= cacheMax) cache.clear(); cache.set(w, ids); } return ids; };
-  // E806a r2: only texts holding an added-token string (case-insensitive, e.g. "[SEP]", "[pad]") are encoded whole;
+  // r2: only texts holding an added-token string (case-insensitive, e.g. "[SEP]", "[pad]") are encoded whole;
   // a bare "[" (citations "[1]", code) is ordinary punctuation for BertPreTokenizer.
   const ADDED = (tok.added_tokens || []).map((a) => String(a.content || a).toLowerCase()).filter((s) => s.length);
   const ADD = ADDED.length ? ADDED : ['[pad]', '[unk]', '[cls]', '[sep]', '[mask]'];
@@ -34,7 +34,7 @@ export function patchTokenizerBert(tok, T, { cacheMax = 400000 } = {}) {
       if (more.length) return fb('extra arguments', args);
       const { text_pair = null, padding = false, truncation = null, ...rest } = opts || {};
       if (Object.keys(rest).length) return fb('options ' + Object.keys(rest).join(','), args);
-      // E806a: the original pads 'longest' to model_max_length (not to the longest row) → only true / false here
+      // the original pads 'longest' to model_max_length (not to the longest row) → only true / false here
       if (!(padding === true || padding === false)) return fb('padding ' + padding, args);
       if (!(truncation === true || truncation === false || truncation === null)) return fb('truncation ' + truncation, args);
       const single = !Array.isArray(text);

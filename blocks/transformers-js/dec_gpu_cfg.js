@@ -1,4 +1,4 @@
-// tinyfused Whisper greedy decoder on WebGPU — CONFIG copy of dec_gpu.js for the Whisper family (E469, member 1:
+// tinyfused Whisper greedy decoder on WebGPU — CONFIG copy of dec_gpu.js for the Whisper family (member 1:
 // whisper-tiny multilingual). Identical code except: vocab size V and the first free step (prefix length) are options
 // (defaults 51864 / 2 = tiny.en, so the tiny.en path through this file computes exactly what dec_gpu.js computes).
 // dec_gpu.js itself (frozen in the tiny.en rc) is not touched.

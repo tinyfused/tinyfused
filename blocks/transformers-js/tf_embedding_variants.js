@@ -21,7 +21,7 @@ export function loadPrimary(model, options, weights, onProgress) {
   });
 }
 
-// E848–E855 cover a single short sentence on shared-memory WASM only.
+// –cover a single short sentence on shared-memory WASM only.
 function cpuDecline(model, weights) {
   if (weights === 'fp32') return "gpu (b1 'cpu' runs fp16 weights; this pipeline runs fp32)";
   if (!B1_MODELS.includes(model.name)) return `gpu (b1 'cpu': ${model.name} is not gated on the CPU path)`;

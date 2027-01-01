@@ -1,7 +1,7 @@
 // tinyfused Whisper (tiny.en) encoder kernels — WGSL generators.
 // SPDX-License-Identifier: MIT
 // GEMM = the embedders' gemmFallback (the lab's emb_kernels.js) with the inner loop byte-for-byte
-// unchanged (E070: Tint / Apple are sensitive to loop shape); additions: `wf32` (W stored f32 — correctness arm F32X)
+// unchanged (Tint / Apple are sensitive to loop shape); additions: `wf32` (W stored f32 — correctness arm F32X)
 // and GELU in the epilogue. LayerNorm takes eps (Whisper 1e-5 read from the graph). Layouts: activations row-major
 // [rows][channels] f32, rows padded to a multiple of 64 (dims.w = rows in use).
 
@@ -146,11 +146,11 @@ export const copy = /* wgsl */ `
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) g: vec3u) { if (g.x < P.x) { Bo[g.x] = A[g.x]; } }`;
 
-// encoder self-attention, f32 (correctness arm) or f16 operands (h16): E103 kernel F(BR, BC), one query row per thread,
+// encoder self-attention, f32 (correctness arm) or f16 operands (h16): kernel F(BR, BC), one query row per thread,
 // K / V tiles in workgroup memory, per-tile online softmax with exp2; scale = log2(e) · qscale (qscale read from the
 // graph: the ONNX multiplies q_proj's output by it). qkv [rows][1152] = q | k | v (head h = cols 64h.. of each);
 // out [rows][384]. Dispatch (ceil(T / BR), 6).
-// E130 variants: refill = constant-trip K / V refill loop (same elements, bitwise); dot16 = score dot products summed
+// variants: refill = constant-trip K / V refill loop (same elements, bitwise); dot16 = score dot products summed
 // by f16 dot() (h16 only; one conversion per 4 products; NOT bitwise — gated).
 export function attention({ T = 1500, BR = 128, BC = 32, qscale, h16 = false, refill = false, dot16 = false }) {
   const ET = h16 ? 'vec4<f16>' : 'vec4f', cv = (s) => (h16 ? `vec4<f16>(${s})` : s);

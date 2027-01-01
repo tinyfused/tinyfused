@@ -1455,7 +1455,7 @@ struct Cohere2Engine {
             id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
             if (!tmp || !bl) {
                 [bl endEncoding];
-                gpu_error = "Could not read back Cohere Metal logits";
+                gpu_error = "No memory for the first logits of Cohere ASR";
                 return -1;
             }
             [bl copyFromBuffer:b_dec_logits sourceOffset:0 toBuffer:tmp destinationOffset:0 size:kVocab * sizeof(float)];
@@ -1777,7 +1777,7 @@ void tf_c2_debug_stages(
             if (out_enc) tmp_enc = [eng->ctx.device newBufferWithLength:enc_bytes options:MTLResourceStorageModeShared];
             if (!bl || (out_mel && !tmp_mel) || (out_enc && !tmp_enc)) {
                 [bl endEncoding];
-                g_last_err = "Could not read back Cohere Metal debug stages";
+                g_last_err = "No memory for the stages of Cohere ASR";
                 return;
             }
             if (out_mel) {

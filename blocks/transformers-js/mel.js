@@ -9,7 +9,7 @@
 // folded in) → power → mel → log10; (B) max reduction (one workgroup); (C) normalise into the [80][3000] output.
 import { bindGroup } from './webgpu_core/gpu_work.mjs';
 const NF = 3000, NB = 201, NM = 80, NS = 480000;
-// kMajor (E106): tables stored [201][400] so thread k reads contiguous n (was [400][201], 804-byte stride);
+// kMajor: tables stored [201][400] so thread k reads contiguous n (was [400][201], 804-byte stride);
 // the FMA order over n is unchanged → expected bitwise identical.
 const WGSL_A = (kMajor) => /* wgsl */ `
 @group(0) @binding(0) var<storage, read> audio: array<f32>;

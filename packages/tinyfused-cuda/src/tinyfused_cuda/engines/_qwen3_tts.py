@@ -21,7 +21,7 @@ from functools import wraps
 from numbers import Integral
 from typing import Any
 
-from tinyfused_runtime._torch_state import FingerprintState
+from tinyfused_runtime._torch_state import FingerprintState, own_calls
 
 from .. import _dropin, shader_path
 from .._native import NativeCalls, native_call, native_close
@@ -565,7 +565,7 @@ def _setup(
             torch,
             talker,
             native,
-            lambda: state.matches(torch, talker, device),
+            lambda: not own_calls(talker) and state.matches(torch, talker, device),
             record,
         ),
         **waves,

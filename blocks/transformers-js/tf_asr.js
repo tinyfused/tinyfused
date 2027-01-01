@@ -57,7 +57,7 @@ function allWebGPU(device) {
   );
 }
 const SR = 16000;
-/* rc.2 (E738): the path is reported once per pipeline() call on the console (release contract), and on .tinyfused */
+/* the path is reported once per pipeline call on the console (release contract), and on.tinyfused */
 
 export async function asrPipeline(task, model, options = {}) {
   const { tinyfused, opts } = tfOptions(options);
@@ -66,7 +66,7 @@ export async function asrPipeline(task, model, options = {}) {
     models: ASR_MODELS, dtypes: [undefined, 'auto', 'fp32', 'fp16'], dtypeObjects: true,
   });
   let asr = null;
-  if (!reasons.length) reasons.push(...await loadGuards(T, opts)); // E1012: before any weight request
+  if (!reasons.length) reasons.push(...await loadGuards(T, opts)); // before any weight request
   if (Object.hasOwn(moonshineModels, model)) return moonshinePipeline(T, task, M, opts, tinyfused, reasons);
   if (!reasons.length) { try { asr = await M.create(); } catch (e) { reasons.push('tinyfused load failed: ' + String(e && e.message || e).slice(0, 200)); } }
   if (asr && M.rev && opts.revision === M.rev && asr.weightsInfo?.rev !== M.rev) {
@@ -99,12 +99,12 @@ export async function asrPipeline(task, model, options = {}) {
     if (t !== null && t !== 'transcribe') why.push(`task ${t}`);
     if ((num_beams ?? 1) !== 1 || top_k !== undefined || do_sample || max_new_tokens !== undefined) why.push('generation options');
     if (Object.keys(rest).length) why.push('options ' + Object.keys(rest).join(', '));
-    /* E571 run 1: on English-only models the original THROWS for any language / task option → hand those calls to it
+    /* run 1: on English-only models the original THROWS for any language / task option → hand those calls to it
        so the user gets the original's error, not our transcript */
     if (M.english && (language !== null || t !== null)) why.push('language / task on an English-only model (the original rejects it)');
     let lang = M.english ? 'english' : (language === null ? null : GATED[String(language).toLowerCase()]);
-    /* per-model language list = the E571 drop-in parity verdicts (whisper-tiny German failed its WER bound there) */
-    if (lang && M.langs && !M.langs.includes(lang)) { why.push(`language ${language} not gated for ${model} (E571)`); lang = null; }
+    /* per-model language list = the drop-in parity verdicts (whisper-tiny German failed its WER bound there) */
+    if (lang && M.langs && !M.langs.includes(lang)) { why.push(`language ${language} is not supported for ${model}`); lang = null; }
     else if (!lang) why.push(language === null ? 'language unset (the original auto-detects; accelerated: given language)' : `language ${language} (accelerated: english, german, spanish)`);
     if (why.length) return fallback(why.join('; '), input, callOpts);
     let pcm;

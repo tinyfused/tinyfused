@@ -76,8 +76,19 @@ struct UnetSdMetalEngine {
     id<MTLBuffer> b_ws = nil, b_wp = nil, b_wt = nil; // scores, weights and their sums in run_wide_attn
     size_t cap_ws = 0, cap_wp = 0, cap_wt = 0;
     size_t cap_act = 0, cap_col = 0, cap_qkv = 0, cap_ctx = 0, cap_ctrl = 0;
+    int cap_rows = 0;
 
-    void ensure_bufs(int B, int H, int W, int S_ctx) {
+    // After a call that failed, the next one makes its buffers again.
+    int failed() {
+        cap_act = cap_qkv = cap_rows = 0;
+        b_skips.clear(); cap_skips.clear();
+        mb.drop({ &b_a, &b_b, &b_c, &b_d, &b_tmp, &b_col, &b_q, &b_k, &b_v, &b_ao, &b_ctx, &b_ts, &b_temb, &b_temb_silu, &b_tproj, &b_aemb,
+                  &b_ctrl, &b_ws, &b_wp, &b_wt });
+        return -1;
+    }
+
+    // false: no memory, see g_last_error.
+    bool ensure_bufs(int B, int H, int W, int S_ctx) {
         int max_c = 32;
         for (const auto& s : stages) max_c = std::max(max_c, s.c);
         int max_hw = H * W;
@@ -100,6 +111,7 @@ struct UnetSdMetalEngine {
             need_qkv = (size_t)B * H * W * stages[0].c * 2;
         }
         size_t need_ctx = (size_t)B * std::max(S_ctx, 1) * std::max(ctx_dim, 8) * 2;
+        need_act = std::max(need_act, need_ctx * 2); // the context in FP32 passes through b_tmp
         if (cap_act < need_act) {
             cap_act = need_act;
             b_a = mb.alloc(need_act); b_b = mb.alloc(need_act); b_c = mb.alloc(need_act);
@@ -111,12 +123,14 @@ struct UnetSdMetalEngine {
             b_q = mb.alloc(need_qkv); b_k = mb.alloc(need_qkv); b_v = mb.alloc(need_qkv); b_ao = mb.alloc(need_qkv);
         }
         mb.ensure_buf(b_ctx, cap_ctx, need_ctx);
-        if (!b_ts) {
+        if (!b_ts || cap_rows < B) {
+            const size_t rows = cap_rows = std::max(B, 64);
             int td = std::max({temb_dim, temb_in_dim, add_emb_in_dim, max_c, 64});
-            b_ts = mb.alloc(64 * 4); b_temb = mb.alloc((size_t)64 * td * 4);
-            b_temb_silu = mb.alloc((size_t)64 * td * 2);
-            b_tproj = mb.alloc((size_t)64 * td * 4); b_aemb = mb.alloc((size_t)64 * td * 4);
+            b_ts = mb.alloc(rows * 4); b_temb = mb.alloc(rows * td * 4);
+            b_temb_silu = mb.alloc(rows * td * 2);
+            b_tproj = mb.alloc(rows * td * 4); b_aemb = mb.alloc(rows * td * 4);
         }
+        return mb.has_room(g_last_error);
     }
 
     // Attention with one head of C channels over HW positions, as matrix products over strips of queries.
@@ -125,6 +139,7 @@ struct UnetSdMetalEngine {
         mb.ensure_buf(b_ws, cap_ws, (size_t)strip * std::max(HW, C) * 4);
         mb.ensure_buf(b_wp, cap_wp, (size_t)strip * HW * 2);
         mb.ensure_buf(b_wt, cap_wt, (size_t)strip * 4);
+        if (mb.refused) return; // the pass will not run
         for (int b = 0; b < B; ++b) {
             const NSUInteger image = (NSUInteger)b * HW * C * 2;
             for (int q0 = 0; q0 < HW; q0 += strip) {
@@ -338,7 +353,7 @@ struct UnetSdMetalEngine {
     {
         @autoreleasepool {
             auto t0 = std::chrono::steady_clock::now();
-            ensure_bufs(B, H, W, S_ctx);
+            if (!ensure_bufs(B, H, W, S_ctx)) return failed();
             id<MTLBuffer> Wt = mb.weights.buf;
             std::memcpy([b_a contents], x_nhwc, (size_t)B * H * W * in_c * 4);
             std::memcpy([b_ts contents], timesteps, (size_t)B * 4);
@@ -463,7 +478,7 @@ struct UnetSdMetalEngine {
             if (ctrl_mid_f32) {
                 int n = B * cur_h * cur_w * cur_c;
                 mb.ensure_buf(b_ctrl, cap_ctrl, (size_t)n * 4);
-                std::memcpy([b_ctrl contents], ctrl_mid_f32, (size_t)n * 4);
+                if (b_ctrl) std::memcpy([b_ctrl contents], ctrl_mid_f32, (size_t)n * 4);
                 id<MTLComputeCommandEncoder> e = mb.cenc();
                 [e setBuffer:cur offset:0 atIndex:0]; [e setBuffer:b_ctrl offset:0 atIndex:1];
                 [e setBytes:&n length:sizeof(int) atIndex:2];
@@ -510,7 +525,7 @@ struct UnetSdMetalEngine {
                 mb.disp_groupnorm(B, cur_c, gn_groups);
             }
             conv2d_nhwc(alt, cur, cout_w, cout_b, true, B, cur_h, cur_w, cur_c, out_c, out_c_pad, 3, 1, 1);
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             std::memcpy(out_nhwc, [cur contents], (size_t)B * cur_h * cur_w * out_c * 4);
             if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             return 0;
@@ -520,7 +535,7 @@ struct UnetSdMetalEngine {
     int forward_vae_decode(const float* z_nhwc, int B, int H, int W, float* out_nhwc, double* out_ms) {
         @autoreleasepool {
             auto t0 = std::chrono::steady_clock::now();
-            ensure_bufs(B, H, W, 1);
+            if (!ensure_bufs(B, H, W, 1)) return failed();
             id<MTLBuffer> Wt = mb.weights.buf;
             std::memcpy([b_a contents], z_nhwc, (size_t)B * H * W * in_c * 4);
 
@@ -598,7 +613,7 @@ struct UnetSdMetalEngine {
                 mb.disp_groupnorm(B, cur_c, gn_groups);
             }
             conv2d_nhwc(alt, cur, cout_w, cout_b, true, B, cur_h, cur_w, cur_c, out_c, out_c_pad, 3, 1, 1);
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             std::memcpy(out_nhwc, [cur contents], (size_t)B * cur_h * cur_w * out_c * 4);
             if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             return 0;

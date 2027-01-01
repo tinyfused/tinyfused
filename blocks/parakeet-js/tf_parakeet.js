@@ -26,7 +26,7 @@ export * from 'parakeet.js';
 export { TESTED_PARAKEET_JS } from './parakeet_version.js';
 const VERSION_REASON = versionReason(P);
 
-/* E879 (dev): v2 = the same kernels with its own vocabulary (read from the file); each id → the weights it was gated on */
+/* v2 = the same kernels with its own vocabulary (read from the file); each id → the weights it was gated on */
 const WEIGHTS = {
   v3: { repo: 'ysdede/parakeet-tdt-0.6b-v3-onnx', revision: 'e5356bf6e24bdb7a269536b0e9e7869bc034b893' },
   v2: { repo: 'ysdede/parakeet-tdt-0.6b-v2-onnx', revision: 'db4a768f5795e0f508187a34241fbeeef6ebb0d3' },
@@ -54,7 +54,7 @@ const PLAIN_KEYS = new Set(['returnTimestamps', 'returnConfidences', 'temperatur
   'previousDecoderState', 'returnDecoderState', 'timeOffset', 'returnTokenIds', 'returnFrameIndices', 'returnLogProbs', 'returnTdtSteps',
   'prefixSamples', 'precomputedFeatures', '_skipAudioValidation']);
 
-// E686: parakeet.js 1.4.4 transcribe()'s full path for returnTimestamps: true, returnConfidences: false, timeOffset 0,
+// parakeet.js 1.4.4 transcribe's full path for returnTimestamps: true, returnConfidences: false, timeOffset 0,
 // ported from its source (MIT, ysdede): token time = [t·TS, min(Tenc, t + max(1, step > 0 ? step : 1))·TS],
 // TS = subsampling (8) · windowStride (0.01); words split on '▁'; word confidence 0 (no confidences requested);
 // rounding toFixed(3) as the original. r.tokens = [{ id, t (encoder frame), dur (TDT step) }], r.T = encoder frames.
@@ -76,7 +76,7 @@ function timestampShape(r, vocab) {
   return { utterance_text: r.text, words, tokens, confidence_scores: { overall_log_prob: null, frame: null, frame_avg: null } };
 }
 
-/* rc.2 (run 143): the path is reported once per fromHub() call on the console (release contract), and on .tinyfused */
+/* the path is reported once per fromHub call on the console (release contract), and on.tinyfused */
 function announce(id, accelerated, reasons = [], kernels = 'WebGPU kernels') {
   try { console.info(`tinyfused parakeet: ${id}: ${accelerated ? `accelerated (tinyfused ${kernels})` : 'original parakeet.js'}${reasons.length ? ' (' + reasons.join('; ') + ')' : ''}`); } catch (_) {}
 }
@@ -137,7 +137,7 @@ const hasExtraOutputs = (o) => Boolean(o.returnTokenIds || o.returnFrameIndices 
 
 function optionSkipReasons(o) {
   const why = [];
-  if (o.returnConfidences) why.push('confidences');   // E686: returnTimestamps alone is accelerated (full-path shape below)
+  if (o.returnConfidences) why.push('confidences');   // returnTimestamps alone is accelerated (full-path shape below)
   if (hasStreamingOpt(o)) why.push('streaming state');
   if (hasFeatureOpt(o)) why.push('decoding / feature options');
   if (hasExtraOutputs(o)) why.push('extra outputs');
@@ -224,7 +224,7 @@ function webGpuOptionReasons(opts) {
 
 async function fallbackToOriginalHub(repoIdOrModelKey, opts, reasons) {
   announce(repoIdOrModelKey, false, reasons);
-  /* 0.3.1 (E943): on Chrome / Vulkan NVIDIA (no shader-f16) parakeet.js with encoderQuant 'fp16' hung > 900 s, bundled
+  /* on Chrome / Vulkan NVIDIA (no shader-f16) parakeet.js with encoderQuant 'fp16' hung > 900 s, bundled
      and not, in our runs (ORT "Invalid ShaderModule"). We still hand the call over unchanged (the original decides), but
      say so once; encoderQuant 'fp32' works there. */
   if (opts.encoderQuant === 'fp16' && reasons.some((r) => r.includes('shader-f16'))) {
@@ -276,7 +276,7 @@ function makeModelProxy(own, note, getOriginal, runGuarded) {
 }
 
 function wrapWebGpuModel(repoIdOrModelKey, opts, asr, decoderQuant) {
-  announce(repoIdOrModelKey, true, profileReasons(asr));   // E1043 / E842: profile visible
+  announce(repoIdOrModelKey, true, profileReasons(asr));   // profile visible
   const fallbacks = new Set(), released = new WeakSet();
   const settledBox = { cur: withoutSessions(asr.vocab, opts) };   // `settledBox.cur` answers IMMEDIATE: the original itself, once loaded
   const origLoader = makeOriginalLoader(repoIdOrModelKey, opts, fallbacks, settledBox);
@@ -311,9 +311,9 @@ async function loadWasmHub(repoIdOrModelKey, opts) {
 }
 
 async function tryLoadWebGpuAsr(repoIdOrModelKey, tinyfused, decoderQuant, reasons) {
-  // v0.2: lazyPos = E685 bucketed linear_pos tables (tokens bitwise vs the full table, 75 MB vs 201 MB at ≤ 10 s clips)
-  // v0.2.0-rc.3: lazyAct = E840 activation buffers sized for 10 s and grown on demand (76 / 76 identical; GPU peak −414 MB)
-  // 0.3.1 (E842 merged): u16x 'auto' = adapters without shader-f16 (Chrome on Linux / NVIDIA) run f32 math with the f16
+  // v0.2: lazyPos = bucketed linear_pos tables (tokens bitwise vs the full table, 75 MB vs 201 MB at ≤ 10 s clips)
+  // v0.2.0-rc.3: lazyAct = activation buffers sized for 10 s and grown on demand (76 / 76 identical; GPU peak −414 MB)
+  // 0.3.1 (merged): u16x 'auto' = adapters without shader-f16 (Chrome on Linux / NVIDIA) run f32 math with the f16
   // weights read as u32 pairs; tinyfused.u16x = true / false forces it (testing on adapters that have shader-f16).
   const u16x = tinyfused.u16x === undefined ? 'auto' : !!tinyfused.u16x;
   const decoderWeights = decoderQuant === 'fp32' ? 'f32' : 'i8';

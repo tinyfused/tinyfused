@@ -179,7 +179,7 @@ static bool parse_tfw_json(
     }
 }
 
-struct Florence2Engine {
+struct Florence2Engine : tfmetal::Room {
     tfmetal::Context ctx;
     tfmetal::M4Gemm m4;
     std::vector<id<MTLCommandBuffer>> sent_cbs;  // committed earlier in the current call (same queue)
@@ -644,10 +644,10 @@ struct Florence2Engine {
 
         // Allocate Private & Shared GPU buffers
         auto mk_priv = [&](size_t bytes) -> id<MTLBuffer> {
-            return [ctx.device newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
+            return kept([ctx.device newBufferWithLength:bytes options:MTLResourceStorageModePrivate]);
         };
         auto mk_shared = [&](size_t bytes) -> id<MTLBuffer> {
-            return [ctx.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+            return kept([ctx.device newBufferWithLength:bytes options:MTLResourceStorageModeShared]);
         };
 
         size_t img_pix = (size_t)image_size * image_size;
@@ -665,6 +665,7 @@ struct Florence2Engine {
         b_img_577   = mk_priv(577 * stages[3].dim * 2);
         b_img_features = mk_priv(577 * proj_dim * 4);
 
+        if (!has_room(g_last_error)) return false;  // MPSMatrix ends the program on nil
         m_img_577      = wrap_buf(b_img_577, 0, 577, stages[3].dim, MPSDataTypeFloat16);
         m_img_features = wrap_buf(b_img_features, 0, 577, proj_dim, MPSDataTypeFloat32);
 
@@ -718,6 +719,7 @@ struct Florence2Engine {
 
         b_state      = mk_shared(sizeof(DecState));
         b_dec_prompt = mk_shared(64 * 4);
+        if (!has_room(g_last_error)) return false;
 
         m4.init(ctx);
         return true;
@@ -727,18 +729,24 @@ struct Florence2Engine {
         size_t need_rgb = (size_t)src_h * src_w * 3;
         if (need_rgb > cap_rgb_bytes) {
             cap_rgb_bytes = std::max(need_rgb, (size_t)2048 * 2048 * 3);
-            b_rgb_in = [ctx.device newBufferWithLength:cap_rgb_bytes options:MTLResourceStorageModeShared];
+            b_rgb_in = kept([ctx.device newBufferWithLength:cap_rgb_bytes options:MTLResourceStorageModeShared]);
         }
         size_t need_tmp = (size_t)src_h * image_size * 3 * 4;
         if (need_tmp > cap_tmp_resize_bytes) {
             cap_tmp_resize_bytes = std::max(need_tmp, (size_t)2048 * image_size * 3 * 4);
-            b_resize_tmp = [ctx.device newBufferWithLength:cap_tmp_resize_bytes options:MTLResourceStorageModePrivate];
+            b_resize_tmp = kept([ctx.device newBufferWithLength:cap_tmp_resize_bytes options:MTLResourceStorageModePrivate]);
         }
     }
 
-    // Encode GPU bicubic resize + ImageNet norm.
+    // After an image call that failed, the next one makes its buffers again.
+    int no_image() {
+        cap_rgb_bytes = cap_tmp_resize_bytes = 0;
+        drop({ &b_rgb_in, &b_resize_tmp });
+        return -1;
+    }
+
+    // Encode GPU bicubic resize + ImageNet norm. The caller has made the buffers.
     void encode_preprocess_rgb(id<MTLComputeCommandEncoder> enc, const uint8_t* rgb, int src_h, int src_w) {
-        ensure_resize_bufs(src_h, src_w);
         memcpy(b_rgb_in.contents, rgb, (size_t)src_h * src_w * 3);
 
         ResizeParams rp { src_h, src_w, image_size, image_size };
@@ -760,21 +768,23 @@ struct Florence2Engine {
     int preprocess_rgb(const uint8_t* rgb, int src_h, int src_w, float* out_nhwc, double* out_ms) {
         @autoreleasepool {
             auto t0 = std::chrono::steady_clock::now();
+            size_t nbytes = (size_t)image_size * image_size * 3 * 4;
+            id<MTLBuffer> staging = nil;
+            ensure_resize_bufs(src_h, src_w);
+            if (out_nhwc) staging = kept([ctx.device newBufferWithLength:nbytes options:MTLResourceStorageModeShared]);
+            if (!has_room(g_last_error)) return no_image();
             id<MTLCommandBuffer> cb = [ctx.queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
             encode_preprocess_rgb(enc, rgb, src_h, src_w);
             [enc endEncoding];
-            id<MTLBuffer> staging = nil;
-            size_t nbytes = (size_t)image_size * image_size * 3 * 4;
             if (out_nhwc) {
-                staging = [ctx.device newBufferWithLength:nbytes options:MTLResourceStorageModeShared];
                 id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
                 [blit copyFromBuffer:b_img_nhwc sourceOffset:0 toBuffer:staging destinationOffset:0 size:nbytes];
                 [blit endEncoding];
             }
             [cb commit];
             tfmetal::wait_until_done(cb);
-            if (tfmetal::cb_failed(cb, g_last_error)) return -1;
+            if (tfmetal::cb_failed(cb, g_last_error)) return no_image();
             if (out_nhwc) memcpy(out_nhwc, staging.contents, nbytes);
             if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             return 0;
@@ -792,6 +802,11 @@ struct Florence2Engine {
         sent_cbs.clear();  // intermediate commits of this call, checked by cb_chain_failed
         @autoreleasepool {
             auto t0 = std::chrono::steady_clock::now();
+            id<MTLBuffer> staging = nil;
+            size_t out_bytes = (size_t)577 * proj_dim * 4;
+            if (rgb) ensure_resize_bufs(src_h, src_w);
+            if (out_img_feats) staging = kept([ctx.device newBufferWithLength:out_bytes options:MTLResourceStorageModeShared]);
+            if (!has_room(g_last_error)) return no_image();
             id<MTLCommandBuffer> cb = [ctx.queue commandBuffer];
             id<MTLComputeCommandEncoder> compute = nil;
             auto begin_compute = [&]() {
@@ -1217,10 +1232,7 @@ struct Florence2Engine {
                 finish_compute(enc);
             }
 
-            id<MTLBuffer> staging = nil;
-            size_t out_bytes = (size_t)577 * proj_dim * 4;
             if (out_img_feats) {
-                staging = [ctx.device newBufferWithLength:out_bytes options:MTLResourceStorageModeShared];
                 close_compute();
                 id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
                 [blit copyFromBuffer:b_img_features sourceOffset:0 toBuffer:staging destinationOffset:0 size:out_bytes];
@@ -1230,8 +1242,8 @@ struct Florence2Engine {
             close_compute();
             [cb commit];
             tfmetal::wait_until_done(cb);
-            if (tfmetal::cb_chain_failed(cb, sent_cbs, g_last_error)) return -1;
-            has_cached_img = true;
+            has_cached_img = !tfmetal::cb_chain_failed(cb, sent_cbs, g_last_error);
+            if (!has_cached_img) return no_image();
             if (out_img_feats) memcpy(out_img_feats, staging.contents, out_bytes);
             if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             return 577;
@@ -1257,6 +1269,11 @@ struct Florence2Engine {
                 return -1;
             }
             auto t0 = std::chrono::steady_clock::now();
+            last_enc_len = 0;  // no decode from a prompt that failed
+            id<MTLBuffer> staging = nil;
+            size_t out_bytes = (size_t)T * D * 4;
+            if (out_enc) staging = kept([ctx.device newBufferWithLength:out_bytes options:MTLResourceStorageModeShared]);
+            if (!has_room(g_last_error)) return -1;
             if (prompt_len > 0) memcpy(b_enc_prompt.contents, prompt_ids, (size_t)prompt_len * 4);
 
             id<MTLCommandBuffer> cb = [ctx.queue commandBuffer];
@@ -1443,10 +1460,7 @@ struct Florence2Engine {
                 finish_compute(enc);
             }
 
-            id<MTLBuffer> staging = nil;
-            size_t out_bytes = (size_t)T * D * 4;
             if (out_enc) {
-                staging = [ctx.device newBufferWithLength:out_bytes options:MTLResourceStorageModeShared];
                 close_compute();
                 id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
                 [blit copyFromBuffer:b_enc_res sourceOffset:0 toBuffer:staging destinationOffset:0 size:out_bytes];
@@ -1761,7 +1775,8 @@ struct Florence2Engine {
 
             id<MTLBuffer> first_logits_staging = nil;
             if (out_first_logits) {
-                first_logits_staging = [ctx.device newBufferWithLength:(size_t)vocab * 4 options:MTLResourceStorageModeShared];
+                first_logits_staging = kept([ctx.device newBufferWithLength:(size_t)vocab * 4 options:MTLResourceStorageModeShared]);
+                if (!has_room(g_last_error)) return -1;
             }
 
             // Batch 0: Prefill dec_prompt_ids + step 0 + up to K_batch-1 zero-sync decode steps!

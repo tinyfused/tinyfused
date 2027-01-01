@@ -5,4 +5,3 @@ export * from './wgsl.js';
 export * from './runtime.js';
 export * from './gpu_work.js';
 export * from './wasm.js';
-export * from './plan90.js';

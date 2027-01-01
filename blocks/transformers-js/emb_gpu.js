@@ -19,7 +19,7 @@ export const MODELS = {
   'bge-small-en-v1.5': { layers: 12, mmBase: 1525, D: 384, DH: 32, FF: 1536, pooling: 'cls', att: 'v3' },
   'multilingual-e5-small': { layers: 12, mmBase: 1525, D: 384, DH: 32, FF: 1536, pooling: 'mean', att: 'v3' },
   'bge-base-en-v1.5': { layers: 12, mmBase: 1525, D: 768, DH: 64, FF: 3072, pooling: 'cls', att: 'dk' },
-  // v0.6: E515 attention v3s (key chunk 32) — gated for this model only; the four above keep their v0.5 kernels
+  // v0.6: attention v3s (key chunk 32) — gated for this model only; the four above keep their v0.5 kernels
   'paraphrase-multilingual-MiniLM-L12-v2': { layers: 12, mmBase: 1525, D: 384, DH: 32, FF: 1536, pooling: 'mean', att: 'v3s', attCH: 32 },
   // Supabase/gte-small: same export layout as bge-small (197 initializers, onnx::MatMul_1525 + 13L ..., checked on model.onnx
   // and model_fp16.onnx at the pinned revision) → bge-small's kernels with mean pooling
@@ -57,7 +57,7 @@ function onnxInits(u8) {
   return out;
 }
 const u16 = (raw) => { const c = raw.slice(); return new Uint16Array(c.buffer, 0, c.byteLength / 2); };
-// E265 (dev, additive): MatMulNBits 4-bit (block 32, zp 8; B_Q4 [N, K/32, 16], low nibble = even k; f16 scales
+// (additive): MatMulNBits 4-bit (block 32, zp 8; B_Q4 [N, K/32, 16], low nibble = even k; f16 scales
 // [N · K/32]) dequantised on the GPU into the K-major [K][stride] f16 layout the kernels read, at column offset col.
 // (q − 8)·s is exact in f32 (|q − 8| ≤ 8, s f16), so the one rounding to f16 matches the JS path.
 const DEQ4 = `enable f16;
@@ -74,7 +74,7 @@ struct P { K: u32, N: u32, nb: u32, stride: u32, col: u32, p0: u32, p1: u32, p2:
   let nib = select(byte & 15u, byte >> 4u, (k & 1u) == 1u);
   o[k * p.stride + p.col + n] = f16((f32(nib) - 8.0) * f32(sc[n * p.nb + b]));
 }`;
-// E276 (dev, additive): uint8 word table → f16 on the GPU through the caller's 256-entry f16 LUT (the same Uint16Array
+// (additive): uint8 word table → f16 on the GPU through the caller's 256-entry f16 LUT (the same Uint16Array
 // the JS t8 path indexes), integer-only, so the table is bit-identical to the CPU path by construction. One thread =
 // 2 elements = one output u32. 2-D dispatch (row = 65535 workgroups) for tables over 16.7M pairs.
 const DEQ8 = `
@@ -91,7 +91,7 @@ fn lu(v: u32) -> u32 { return (lut[v >> 1u] >> ((v & 1u) * 16u)) & 0xffffu; }
   let a = (word >> sh) & 0xffu; let b = (word >> (sh + 8u)) & 0xffu;
   o[i] = lu(a) | (lu(b) << 16u);
 }`;
-// E277: callers may start this compile before the download (cold visit: its first compile cost ≈ 275 ms, E276).
+// callers may start this compile before the download (cold visit: its first compile cost ≈ 275 ms).
 export const deq8Pipeline = (device) => device.createComputePipelineAsync({ layout: 'auto', compute: { module: device.createShaderModule({ code: DEQ8 }), entryPoint: 'main' } });
 
 export class GpuEmbedder {
@@ -101,18 +101,18 @@ export class GpuEmbedder {
   // f32w: onnxBytes is the fp32 export (onnx/model.onnx, the same initializer names with dtype float): every weight stays
   // f32 on the GPU and the kernels bind it as f32 (dtype 'fp32'); f16 multiplies are off (h16 ignored).
   static async create(device, onnxBytes, { model, mma = true, h16 = true, maxB = 128, maxRows = 8192, targetWG = 64, maxSplit = 4, G = 4, nRead = 2, q4 = false, u8tab = null, mark = () => {}, initRows = 512, parsed = null, rawUpload = true, gemv = true, noSG = false, f32w = false } = {}) {
-    // E1041: noSG (adapter without `subgroups`) exists for every attention kernel: v3 / v3s (E1041c / d) and dk (bge-base,
-    // E1041e — gated before it counts)
+    // noSG (adapter without `subgroups`) exists for every attention kernel: v3 / v3s (/ d) and dk (bge-base,
+    // — gated before it counts)
     if (noSG && mma) throw new Error('subgroup-matrix GEMM needs subgroups');
     if (!model) throw new Error('model config required');
     if (f32w && (q4 || u8tab || !rawUpload)) throw new Error('f32 weights: no q4 / u8 table / non-raw upload');
     const g = new GpuEmbedder(); g.device = device; g.maxB = maxB; g.maxRows = maxRows; g.targetWG = targetWG; g.maxSplit = maxSplit; g.G = G;
     g.h16 = !mma && h16 && !f32w; g.mma = mma; g.model = model; g.f32w = f32w;
     const D = model.D, FF = model.FF, D3 = 3 * D; g.D = D; g.H = D / model.DH;
-    // E713 (dev): calls with ≤ GEMV_R packed rows use the short-input GEMV on the fma path (gemv_b1.js)
+    // calls with ≤ GEMV_R packed rows use the short-input GEMV on the fma path (gemv_b1.js)
     g.gemv = gemv && !mma;
     const ptGemv = g.gemv ? Math.max(...[[D, D3], [D, D], [D, FF], [FF, D]].map(([K, N]) => (K / GEMV_KC) * 64 * N)) : 0;
-    // E534: `parsed` = an initializer map already read by the loader (views into its bytes) → no second parse, and fp16
+    // `parsed` = an initializer map already read by the loader (views into its bytes) → no second parse, and fp16
     // matrices go byte-for-byte from those views into mapped buffers (no intermediate copies; same bytes = bitwise).
     const I = parsed || onnxInits(onnxBytes);
     const WT = f32w ? 1 : 10, EB = f32w ? 4 : 2;   // ONNX dtype (1 float, 10 float16) and bytes per weight
@@ -138,7 +138,7 @@ export class GpuEmbedder {
     };
     const wbuf = (K, N) => device.createBuffer({ size: Math.ceil(K * N * 2 / 16) * 16, usage: S | CD });
     const wmat = (n) => { if (!q4) return rawUpload ? upRaw(rawOf(n)) : up(need(n)); const t = I[n + '_Q4']; const N = t.dims[0], K = t.dims[1] * 32, b = wbuf(K, N); deq(n, b, N, 0); return b; };
-    // E276: u8tab = { q: Uint8Array (uint8 table, row-major [V][D]), lut: Uint16Array(256) f16 bits } → word table
+    // u8tab = { q: Uint8Array (uint8 table, row-major [V][D]), lut: Uint16Array(256) f16 bits } → word table
     // dequantised on the GPU; the ONNX bytes then carry no word table.
     let wordBuf;
     if (u8tab) {
@@ -160,10 +160,10 @@ export class GpuEmbedder {
       const id = (o) => 'onnx::MatMul_' + (model.mmBase + 13 * L + o), P = `encoder.layer.${L}.`;
       let qkvBuf;
       if (q4) { qkvBuf = wbuf(D, D3); deq(id(0), qkvBuf, D3, 0); deq(id(1), qkvBuf, D3, D); deq(id(4), qkvBuf, D3, 2 * D); }
-      else if (!rawUpload) { const q = need(id(0)), k = need(id(1)), v = need(id(4)), qkv = new Uint16Array(D * D3); // pre-E534 path
+      else if (!rawUpload) { const q = need(id(0)), k = need(id(1)), v = need(id(4)), qkv = new Uint16Array(D * D3); // pre-path
         for (let r = 0; r < D; r++) { qkv.set(q.subarray(r * D, r * D + D), r * D3); qkv.set(k.subarray(r * D, r * D + D), r * D3 + D); qkv.set(v.subarray(r * D, r * D + D), r * D3 + 2 * D); }
         qkvBuf = up(qkv); }
-      else { // E534: Q | K | V rows interleaved straight into the mapped buffer (bytes; f16 = 2 B)
+      else { // Q | K | V rows interleaved straight into the mapped buffer (bytes; f16 = 2 B)
         const q = rawOf(id(0)), k = rawOf(id(1)), v = rawOf(id(4)), RB = EB * D, RB3 = EB * D3;
         if (q.length !== D * RB || k.length !== D * RB || v.length !== D * RB) throw new Error('qkv shape');
         qkvBuf = device.createBuffer({ size: Math.ceil(D * RB3 / 16) * 16, usage: S | CD, mappedAtCreation: true });
@@ -182,7 +182,7 @@ export class GpuEmbedder {
     if (q4) { work.submit(() => [qenc.finish()]); device.queue.onSubmittedWorkDone().then(() => qtmp.forEach((b) => b.destroy())); }
     const buf = (n) => device.createBuffer({ size: Math.ceil(n * 4 / 16) * 16, usage: S | CD | CS });
     // split-K partials: a GEMM splits only while (S/2)·tiles < targetWG, so S·M·N < 2·targetWG·4096 floats
-    // E531: row-sized activation buffers start at initRows (fresh buffers are zero-filled on first use: E530b) and grow
+    // row-sized activation buffers start at initRows (fresh buffers are zero-filled on first use:) and grow
     // in submit() when a call needs more rows; capacity never changes the kernels or their dispatch shapes.
     g.fixed = { seqs: buf(2 * (maxB + 1)), E: buf(maxB * D), Pt: buf(Math.max(2 * targetWG * 4096, ptGemv)) };
     g.rowBufs = (M) => ({ ids: buf(M), mask: buf(M), pos: buf(M), rowSeq: buf(M), x: buf(M * D), qkv: buf(M * D3), ctx: buf(M * D), h: buf(M * FF) });
@@ -199,7 +199,7 @@ export class GpuEmbedder {
     const defs = { embedLN: embedLN(D, f32w), layerNorm: layerNorm(D), attention: model.att === 'v3s' ? attentionV3S({ D, DH: model.DH, CH: model.attCH ?? 96, noSG }) : (model.att === 'dk' ? attentionDK : attention)({ D, DH: model.DH, noSG }),
       pool: model.pooling === 'cls' ? poolCLS(D) : poolMean(D) };
     for (const [k, s] of Object.entries(GK)) { defs['g_' + k] = mma ? gemm({ ...s, wf32: f32w }) : gemmFallback({ ...s, h16: g.h16, wf32: f32w }); defs['r_' + k] = gemmReduce(s); if (g.gemv) defs['v_' + k] = gemvB1({ ...s, wf32: f32w }); }
-    const P = {}; mark('upload_end'); // E530: timing marks only (no behaviour change)
+    const P = {}; mark('upload_end'); // timing marks only (no behaviour change)
     await Promise.all(Object.entries(defs).map(async ([k, code]) => {
       const module = device.createShaderModule({ code, label: k });
       const info = await module.getCompilationInfo(); const errs = info.messages.filter((m) => m.type === 'error');
@@ -212,7 +212,7 @@ export class GpuEmbedder {
     return g;
   }
 
-  // (re)build every bind group over activation buffers a (E531: called again after growth)
+  // (re)build every bind group over activation buffers a (called again after growth)
   bindAll(a) {
     const device = this.device, P = this.P, w = this.w, g = this;
     const bg = (p, e) => bindGroup(device, 'Embedder', { layout: p.getBindGroupLayout(0), entries: Object.entries(e).map(([b, r]) => ({ binding: Number(b), resource: { buffer: r } })) });
@@ -229,7 +229,7 @@ export class GpuEmbedder {
     };
   }
 
-  // E531: grow the row-sized activation buffers to hold `rows` (doubling, capped at maxRows). Calls already submitted
+  // grow the row-sized activation buffers to hold `rows` (doubling, capped at maxRows). Calls already submitted
   // keep the old buffers (their bind groups hold them); those are destroyed once the queue has drained past them.
   grow(rows) {
     if (rows <= this.cap) return;
@@ -262,8 +262,8 @@ export class GpuEmbedder {
     try {
       this.grow(rows);
       const d = this.device, q = d.queue, work = gpuWork(d), a = this.a, P = this.P, M = Math.ceil(rows / 64) * 64;
-      // E713 (dev): ≤ GEMV_R real packed rows → short-input GEMV, and every kernel skips the all-masked tail rows
-      // (dims.w = real rows; exact for the real rows, E712a)
+      // ≤ GEMV_R real packed rows → short-input GEMV, and every kernel skips the all-masked tail rows
+      // (dims.w = real rows; exact for the real rows)
       const real = seqs[2 * B], useV = this.gemv && real <= GEMV_R;
       this.lastPath = useV ? 'gemv' : 'tile';
       q.writeBuffer(a.ids, 0, ids); q.writeBuffer(a.mask, 0, mask); q.writeBuffer(a.pos, 0, pos); q.writeBuffer(a.rowSeq, 0, rowSeq); q.writeBuffer(a.seqs, 0, seqs);

@@ -59,7 +59,15 @@ struct VocoderMetalEngine {
     id<MTLBuffer> b_mrf = nil, b_wav = nil;
     size_t cap_in = 0, cap_act = 0, cap_wav = 0;
 
-    void ensure_bufs(int B, int T_in, int T_wav) {
+    // After a call that failed, the next one makes its buffers again.
+    int failed() {
+        cap_act = 0;
+        mb.drop({ &b_in, &b_a, &b_b, &b_c, &b_d, &b_mrf, &b_wav, &v_rows, &v_x, &v_y, &v_mid, &v_frames });
+        return -1;
+    }
+
+    // false: no memory, see g_last_error.
+    bool ensure_bufs(int B, int T_in, int T_wav) {
         size_t max_t = (size_t)T_in;
         for (int u : up_rates) max_t *= (size_t)u;
         size_t need_act = (size_t)B * max_t * up_init_c * 4;
@@ -70,6 +78,7 @@ struct VocoderMetalEngine {
             b_c = mb.alloc(need_act); b_d = mb.alloc(need_act); b_mrf = mb.alloc(need_act);
         }
         mb.ensure_buf(b_wav, cap_wav, (size_t)B * std::max(T_wav, 1) * 4);
+        return mb.has_room(g_last_error);
     }
 
     // The products take so many rows at a time, for which both factors fit into the last cache of an M1.
@@ -186,11 +195,12 @@ struct VocoderMetalEngine {
     int forward_vocos(const float* mel_ntc, int B, int T, float* wav_out, int* out_len, double* out_ms) {
         const auto t0 = std::chrono::steady_clock::now();
         const size_t bytes = (size_t)B * samples(T) * 4;
-        if (!reserve(B, T)) { g_last_error = "No memory for " + std::to_string(B) + " items of " + std::to_string(T) + " frames"; return -1; }
+        if (!reserve(B, T)) { g_last_error = "No memory for " + std::to_string(B) + " items of " + std::to_string(T) + " frames"; return failed(); }
         mb.ensure_buf(b_in, cap_in, (size_t)B * T * in_c * 4);
         mb.ensure_buf(b_wav, cap_wav, bytes);
+        if (!mb.has_room(g_last_error)) return failed();
         std::memcpy([b_in contents], mel_ntc, (size_t)B * T * in_c * 4);
-        if (!vocos(b_in, 0, false, B, T, b_wav, 0)) return -1;
+        if (!vocos(b_in, 0, false, B, T, b_wav, 0)) return failed();
         std::memcpy(wav_out, [b_wav contents], bytes);
         if (out_len) *out_len = (int)samples(T);
         if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -202,7 +212,7 @@ struct VocoderMetalEngine {
             auto t0 = std::chrono::steady_clock::now();
             int T_wav = T_in;
             for (int u : up_rates) T_wav *= u;
-            ensure_bufs(B, T_in, T_wav);
+            if (!ensure_bufs(B, T_in, T_wav)) return failed();
             id<MTLBuffer> W = mb.weights.buf;
             std::memcpy([b_in contents], mel_ntc, (size_t)B * T_in * in_c * 4);
 
@@ -343,7 +353,7 @@ struct VocoderMetalEngine {
                 [e setBytes:&M_fin length:sizeof(int) atIndex:1];
                 mb.disp_threads_1d(p_tanh, M_fin);
             }
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             std::memcpy(wav_out, [b_wav contents], (size_t)M_fin * 4);
             if (out_len) *out_len = cur_T;
             if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

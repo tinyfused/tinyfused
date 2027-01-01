@@ -1,7 +1,7 @@
 // tinyfused Whisper tiny.en encoder on WebGPU.
 // SPDX-License-Identifier: MIT
 // input: the log-mel buffer [80][3000] (mel.js); output: last_hidden_state [1536 rows (1500 used)][384] f32.
-// Graph (onnx-community/whisper-tiny.en encoder_model.onnx, mapped by node name — E104): conv1 (k3 p1) + GELU →
+// Graph (onnx-community/whisper-tiny.en encoder_model.onnx, mapped by node name —): conv1 (k3 p1) + GELU →
 // conv2 (k3 s2 p1) + GELU → + embed_positions → 4 × pre-LN [x += out(attn(LN1 x)); x += fc2(GELU(fc1(LN2 x)))] → LN.
 // Rewrites (exact up to f32 rounding order): convs as im2col GEMMs; q / k / v as ONE GEMM (W [384][1152], k bias 0);
 // q's scale (graph constant) folded into the softmax exponent; pos add fused as the conv2 GEMM's residual (the pos
@@ -40,11 +40,11 @@ export function loadEncoderWeights(buf) {
   return { I, L, qscale, eps, nodes: g.nodes.length };
 }
 
-// Arms (E106, three separate changes): F32X = f32 everything; W16 = f16 weight storage (f32 math);
+// Arms (three separate changes): F32X = f32 everything; W16 = f16 weight storage (f32 math);
 // H16G = W16 + h16 GEMM math; H16A = W16 + f16 attention operands; H16 = both. opts.f32Gemms = Set of GEMM keys
 // ('l3.f2', …) that keep f32 math under H16G / H16 (layer-3 fc2 sits on the ≈ 650 outlier channel).
 const ARMS = { F32X: [false, false, false], W16: [true, false, false], H16G: [true, true, false], H16A: [true, false, true], H16: [true, true, true] };
-// attOpts (E130): extra options for the attention kernel ({ refill, dot16 }).
+// attOpts: extra options for the attention kernel ({ refill, dot16 }).
 export function createEncoder(device, W, { arm = 'F32X', f32Gemms = new Set(), attOpts = {} } = {}) {
   if (!ARMS[arm]) throw new Error('arm ' + arm);
   const [wf16, gh16, att16] = ARMS[arm], wf32 = !wf16, h16 = att16;

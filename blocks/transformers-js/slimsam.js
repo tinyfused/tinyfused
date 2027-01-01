@@ -4,7 +4,7 @@
 // Xenova/slimsam-77-uniform (Apache-2.0). This work was done by an autonomous AI agent as part of an experiment.
 //
 // Our WGSL image encoder (93 dispatches, one command buffer) + the stock prompt encoder / mask decoder ONNX run by
-// ONNX Runtime Web (wasm). Gated config = E342 (v0.1's E311 + global attention with 1 query row / 8 keys per softmax
+// ONNX Runtime Web (wasm). Gated config = (v0.1's + global attention with 1 query row / 8 keys per softmax
 // step and a rel_h pre-pass, window attention with one rescale per key row and packed padded queries). New in v0.2:
 // embedRGBA() takes the resized canvas bytes and normalises / pads on the GPU (bitwise = embed(pixel values)).
 //
@@ -23,16 +23,16 @@ export const WEIGHTS = 'https://huggingface.co/nielsr/slimsam-77-uniform/resolve
 export const DECODER = 'https://huggingface.co/Xenova/slimsam-77-uniform/resolve/5850ab45f587c112167512ffef949107115e26a0/onnx/prompt_encoder_mask_decoder.onnx';
 // Default ORT entry for the optional ONNX decoder: jsDelivr, so opt-in (cdn.js); pass ortUrl to use your own copy.
 export const ORT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.mjs';
-export const ENCODER_SPAN_BYTES = 22635872; // E314: vision_encoder.* = one contiguous span of the safetensors file
+export const ENCODER_SPAN_BYTES = 22635872; // vision_encoder.* = one contiguous span of the safetensors file
 const GLOBAL = new Set([2, 5, 8, 11]);
-const GATT_R = 1; // E338: one query row per thread
+const GATT_R = 1; // one query row per thread
 // SAM pixel normalisation, the same expression as slimsam_image.js preprocess() (f64, stored f32).
 export const MEAN = [0.485, 0.456, 0.406], STD = [0.229, 0.224, 0.225];
 
 export class SlimSamUnsupported extends Error { constructor(code, msg) { super(msg); this.name = 'SlimSamUnsupported'; this.code = code; } }
 
 // What this browser lacks for the WebGPU path, checked BEFORE any download. Returns null when supported.
-export async function checkSupport({ allowU16 = false } = {}) { // E757: allowU16 → no 'shader-f16' is fine (U16X kernels)
+export async function checkSupport({ allowU16 = false } = {}) { // allowU16 → no 'shader-f16' is fine (U16X kernels)
   if (typeof navigator === 'undefined' || !navigator.gpu) return { code: 'no-webgpu', message: 'This browser has no WebGPU (navigator.gpu is missing).' };
   let ad = null; try { ad = await navigator.gpu.requestAdapter(); } catch (e) {}
   if (!ad) return { code: 'no-adapter', message: 'WebGPU is present but no GPU adapter was returned.' };
@@ -67,8 +67,8 @@ async function rangeFetch(url, lo, hi, signal, get) { // [lo, hi)
 
 // Encoder weights from the Apache-2.0 safetensors: header (2 small Range requests), the encoder span (one request) and
 // the 1 KB shared positional matrix. Returns { W: { name → Float32Array }, pe: Float32Array(2×128), bytes }.
-// E319: for the pinned file the header length and the span are known (E314 / E315), so the header and the 22.6 MB span
-// are requested IN PARALLEL (the serial 8 B → header → span chain cost ≈ 1.2 s of round trips, E318); every encoder
+// for the pinned file the header length and the span are known, so the header and the 22.6 MB span
+// are requested IN PARALLEL (the serial 8 B → header → span chain cost ≈ 1.2 s of round trips); every encoder
 // tensor offset is then checked against the header, and any mismatch falls back to the serial path.
 export const PINNED = { headerLen: 36128, spanLo: 16259264, spanHi: 38895136 }; // offsets relative to the data start
 export async function loadWeights({ url = WEIGHTS, onProgress, signal, fetch: get = globalThis.fetch } = {}) {
@@ -126,7 +126,7 @@ export function positionalEmbedding(pe) {
   return o;
 }
 
-// GPU pixel prep (E344): RGBA bytes of the resized canvas → SAM-normalised, zero-padded pixel values [3][1024][1024]
+// GPU pixel prep: RGBA bytes of the resized canvas → SAM-normalised, zero-padded pixel values [3][1024][1024]
 // through a 3 × 256 LUT computed with the JS expression above → bitwise = the JS path.
 const PREP = `
 @group(0) @binding(0) var<storage, read> RGBA: array<u32>;
@@ -144,8 +144,8 @@ export function normLUT() { const l = new Float32Array(768); for (let c = 0; c <
 
 // The WGSL encoder on a device that has 'shader-f16'. run(px) / runRGBA(rgba, h, w) → Float32Array image_embeddings
 // [256][64][64].
-export async function createEncoder(dev, W, { gemmSt = 'f16', u16 = false } = {}) { // E749: gemmSt 'f32' = f32-storage GEMMs
-  if (u16 && gemmSt !== 'f32') throw new Error('U16X needs gemmSt f32'); // E757: u16 = no 'shader-f16' kernels
+export async function createEncoder(dev, W, { gemmSt = 'f16', u16 = false } = {}) { // gemmSt 'f32' = f32-storage GEMMs
+  if (u16 && gemmSt !== 'f32') throw new Error('U16X needs gemmSt f32'); // u16 = no 'shader-f16' kernels
   const X = (code) => (u16 ? K.u16x(code) : code);
   const SB = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
   let gpuBytes = 0;
@@ -195,22 +195,22 @@ export async function createEncoder(dev, W, { gemmSt = 'f16', u16 = false } = {}
   lnS(ln256t, bY, w('neck.layer_norm2.weight'), w('neck.layer_norm2.bias'), bOut);
   const prepBG = bindGroup(dev, 'SlimSAM', { layout: prep.getBindGroupLayout(0), entries: ent([bRGBA, bLUT, bP, bPX]) });
   const rb = dev.createBuffer({ size: 256 * 4096 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }); gpuBytes += rb.size;
-  // E926e / E926f (run 196): uploads (pixel_values 12 MB, RGBA 4 MB) go through one persistent MAP_WRITE staging buffer
-  // + copyBufferToBuffer instead of queue.writeBuffer (E926e, RGBA path: RTX 3090 0.70–0.72×, GTX 1080 Ti 0.86×, M1
+  // uploads (pixel_values 12 MB, RGBA 4 MB) go through one persistent MAP_WRITE staging buffer
+  // + copyBufferToBuffer instead of queue.writeBuffer (RGBA path: RTX 3090 0.70–0.72×, GTX 1080 Ti 0.86×, M1
   // 1.00×; output bitwise). The buffer is re-mapped right after submit; a call that finds it not mapped (overlapping
   // calls, device loss) takes the writeBuffer path: same bytes, same result. upload.stage = false → writeBuffer always.
   const NS = 3 * 1024 * 1024 * 4;
   const stg = { b: dev.createBuffer({ size: NS, usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC, mappedAtCreation: true }), ready: Promise.resolve() };
   gpuBytes += NS;
-  // E1174: off by default under Deno (wgpu), where waiting for the staging re-map made the encoder 0.5–0.9 s instead of
-  // 34–45 ms (E1173, RTX 3090); browsers and Node / Dawn keep staging.
+  // off by default under Deno (wgpu), where waiting for the staging re-map made the encoder 0.5–0.9 s instead of
+  // 34–45 ms (RTX 3090); browsers and Node / Dawn keep staging.
   const upload = { stage: typeof globalThis.Deno === 'undefined', staged: 0, direct: 0 };
   async function put(e, dst, view) { // view: a Uint8Array over the source bytes (length multiple of 4)
     if (upload.stage) await stg.ready.catch(() => {});
     if (upload.stage && stg.b.mapState === 'mapped') {
       new Uint8Array(stg.b.getMappedRange(0, NS), 0, view.length).set(view); stg.b.unmap();
       e.copyBufferToBuffer(stg.b, 0, dst, 0, view.length); upload.staged++;
-      return () => { stg.ready = stg.b.mapAsync(GPUMapMode.WRITE); stg.ready.catch(() => {}); }; // E1165: a rejected re-map (e.g. wgpu) is handled here; the next call takes writeBuffer
+      return () => { stg.ready = stg.b.mapAsync(GPUMapMode.WRITE); stg.ready.catch(() => {}); }; // a rejected re-map (e.g. wgpu) is handled here; the next call takes writeBuffer
     }
     dev.queue.writeBuffer(dst, 0, view.buffer, view.byteOffset, view.length); upload.direct++;
     return null;
@@ -224,7 +224,7 @@ export async function createEncoder(dev, W, { gemmSt = 'f16', u16 = false } = {}
     if (!read) { await dev.queue.onSubmittedWorkDone(); await work.valid(); return null; }
     await work.read(rb); const a = new Float32Array(rb.getMappedRange().slice(0)); rb.unmap(); return a;
   }
-  async function run(px, read = true, extra = null) { // E1171: extra() runs right after the encoder's queue.submit
+  async function run(px, read = true, extra = null) { // extra runs right after the encoder's queue.submit
     if (!(px instanceof Float32Array) || px.length !== 3 * 1024 * 1024) throw new Error('embed: pixel values must be a Float32Array of 3×1024×1024');
     const e = dev.createCommandEncoder();
     const after = await put(e, bPX, new Uint8Array(px.buffer, px.byteOffset, px.byteLength));
@@ -261,14 +261,14 @@ export async function createDecoder({ ortUrl = ORT, url = DECODER, threads, sign
   };
 }
 
-// E757: f16 = 'auto' (U16X kernels only when the adapter lacks 'shader-f16') | true (require it) | false (force U16X,
-// for testing on Apple). U16X needs gemmSt 'f32' (the package default since E749).
+// f16 = 'auto' (U16X kernels only when the adapter lacks 'shader-f16') | true (require it) | false (force U16X,
+// for testing on Apple). U16X needs gemmSt 'f32' (the package default).
 export async function createSlimSam({ onProgress, signal, fetch: get, decoder = true, ortUrl, threads, gemmSt = 'f16', f16: f16Opt = true } = {}) {
   if (decoder) { try { assertCdnAllowed(ortUrl ?? ORT, 'SlimSAM ONNX decoder (onnxruntime-web)'); } catch (e) { throw new SlimSamUnsupported('cdn-disabled', e.message); } }
   const t0 = performance.now(), times = {};
   const canU16 = f16Opt !== true && gemmSt === 'f32';
   const bad = await checkSupport({ allowU16: canU16 }); if (bad) throw new SlimSamUnsupported(bad.code, bad.message);
-  const { ad, dev } = await holdSamDevice(); // E1168 C1: one device per process, shared with the GPU post (tf_sam.js)
+  const { ad, dev } = await holdSamDevice(); // C1: one device per process, shared with the GPU post (tf_sam.js)
   const u16 = canU16 && (f16Opt === false || !ad.features.has('shader-f16'));
   times.kernels = u16 ? 'U16X' : 'F16';
   let W, pe, bytes, path, enc, pos, dec;
@@ -278,7 +278,7 @@ export async function createSlimSam({ onProgress, signal, fetch: get, decoder = 
     enc = await createEncoder(dev, W, { gemmSt, u16 }); times.encoder_ready_ms = performance.now() - t0;
     pos = positionalEmbedding(pe);
     dec = decP ? await decP : null; times.ready_ms = performance.now() - t0;
-  } catch (e) { releaseSamDevice(dev); throw e; } // E1168: a failed load does not keep the shared device held
+  } catch (e) { releaseSamDevice(dev); throw e; } // a failed load does not keep the shared device held
   onProgress && onProgress({ stage: 'ready', ...times });
   return {
     device: dev, adapter: ad.info ? { vendor: ad.info.vendor, architecture: ad.info.architecture, device: ad.info.device, description: ad.info.description } : null,

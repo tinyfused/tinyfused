@@ -1,4 +1,4 @@
-// E243: fwd3 (group-major layout) + attention as two GEMM-shaped R5 × C4 tiles:
+// fwd3 (group-major layout) + attention as two GEMM-shaped R5 × C4 tiles:
 // SPDX-License-Identifier: MIT
 // per head (one unit of work), into this thread's scratch slot:
 //   pack  Kᵀ d-major, pre-scaled by 1/√32, keys padded to S16 = ceil(S/16)·16 with zeros:  Kt[d][j] at KT + d·S16·4 + j·4
@@ -9,8 +9,8 @@
 // Bits differ from fwd3 by design (pre-scaled K, FMA order). Scratch need ≤ 75 796 B; slot = 81 920 B (leader).
 import { gemm, LN, HSUM, EXP4, EXPZ, GELU4 } from './fwd3_wat.js';
 export const SLOT = 81920;
-// big = true (E253, opt-in): scratch for S ≤ 512 — KT 64 KB, VC 64 KB, SC 10 KB, SCT 10 KB, INV; slot 155 648 B.
-// big = false (default) emits the E243 text byte for byte.
+// big = true (opt-in): scratch for S ≤ 512 — KT 64 KB, VC 64 KB, SC 10 KB, SCT 10 KB, INV; slot 155 648 B.
+// big = false (default) emits the text byte for byte.
 export const SLOT_BIG = 155648;
 const LAYOUT = { false: { KT: 0, VC: 32768, SC: 65536, SCT: 70656, INV: 75776 }, true: { KT: 0, VC: 65536, SC: 131072, SCT: 141312, INV: 151552 } };
 function attn(fma, big = false) {

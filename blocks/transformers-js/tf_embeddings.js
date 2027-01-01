@@ -24,10 +24,10 @@ export const MODELS = Object.fromEntries(
     return [repo, { name, pooling, rev: revision, maxLength, weights: 'fp16' }];
   }),
 );
-// E570 checks the alias against its own upstream pipeline.
+// checks the alias against its own upstream pipeline.
 MODELS['onnx-community/all-MiniLM-L6-v2-ONNX'] = { ...MODELS['Xenova/all-MiniLM-L6-v2'], rev: null };
 
-// E570d selected fp16 over the int8 token table. Explicit fp32 uses the full export.
+// selected fp16 over the int8 token table. Explicit fp32 uses the full export.
 const weightsFor = (model, options, dtype) => options.weights ?? (dtype === 'fp32' ? 'fp32' : model.weights);
 const DEFAULT_FE_MODEL = 'Xenova/all-MiniLM-L6-v2';
 const FE_DTYPES = [undefined, 'fp32', 'fp16', 'auto'];

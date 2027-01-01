@@ -1076,6 +1076,16 @@ struct CanaryEngine {
             } else {
                 memcpy(b_audio.contents, audio, (size_t)n_samples * sizeof(float));
             }
+            // Optional debug readbacks (mel and/or encoder output)
+            id<MTLBuffer> tmp_mel = nil, tmp_enc = nil;
+            size_t mel_bytes = (size_t)t_mel * (size_t)n_mels * sizeof(float);
+            size_t enc_bytes = (size_t)t3 * (size_t)D_enc * sizeof(float);
+            if (out_mel) tmp_mel = [ctx.device newBufferWithLength:mel_bytes options:MTLResourceStorageModeShared];
+            if (out_enc) tmp_enc = [ctx.device newBufferWithLength:enc_bytes options:MTLResourceStorageModeShared];
+            if ((out_mel && !tmp_mel) || (out_enc && !tmp_enc)) {
+                g_last_error = "No memory for the mel and encoder output of Canary";
+                return -1;
+            }
 
             id<MTLCommandBuffer> cb = [ctx.queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
@@ -1796,18 +1806,12 @@ struct CanaryEngine {
             }
             if (m4.ready && enc) [enc endEncoding];
 
-            // Optional debug readbacks (mel and/or encoder output)
-            id<MTLBuffer> tmp_mel = nil, tmp_enc = nil;
-            size_t mel_bytes = (size_t)t_mel * (size_t)n_mels * sizeof(float);
-            size_t enc_bytes = (size_t)t3 * (size_t)D_enc * sizeof(float);
             if (out_mel || out_enc) {
                 id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
                 if (out_mel) {
-                    tmp_mel = [ctx.device newBufferWithLength:mel_bytes options:MTLResourceStorageModeShared];
                     [bl copyFromBuffer:b_mel_norm sourceOffset:0 toBuffer:tmp_mel destinationOffset:0 size:mel_bytes];
                 }
                 if (out_enc) {
-                    tmp_enc = [ctx.device newBufferWithLength:enc_bytes options:MTLResourceStorageModeShared];
                     [bl copyFromBuffer:b_res sourceOffset:0 toBuffer:tmp_enc destinationOffset:0 size:enc_bytes];
                 }
                 [bl endEncoding];
@@ -1819,8 +1823,8 @@ struct CanaryEngine {
                 g_last_error = gpu_error;
                 return -1;
             }
-            if (out_mel && tmp_mel) memcpy(out_mel, tmp_mel.contents, mel_bytes);
-            if (out_enc && tmp_enc) memcpy(out_enc, tmp_enc.contents, enc_bytes);
+            if (out_mel) memcpy(out_mel, tmp_mel.contents, mel_bytes);
+            if (out_enc) memcpy(out_enc, tmp_enc.contents, enc_bytes);
 
             last_enc_len = t3;
             last_xkv_q8  = xkv_q8 ? 1 : 0;
@@ -2182,6 +2186,10 @@ struct CanaryEngine {
             if (out_first_logits) {
                 first_logits_staging = [ctx.device newBufferWithLength:(size_t)vocab * sizeof(float)
                                                                options:MTLResourceStorageModeShared];
+                if (!first_logits_staging) {
+                    g_last_error = "No memory for the first logits of Canary";
+                    return -1;
+                }
             }
 
             // Batch 0: Prefill prompt + step 0 + up to K_batch - 1 zero-sync decode steps.

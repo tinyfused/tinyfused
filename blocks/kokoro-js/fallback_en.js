@@ -3,7 +3,7 @@
 // (Sources/MisakiSwift/English/FallbackNetwork/EnglishFallbackNetwork.swift; MisakiSwift is Apache-2.0, the rule
 // patch is LoudReader's). Same signature as misaki's fallback hook: fb(token) -> [phonemes, rating].
 // Option gbGoat (default false = Swift-exact): in British mode map 'O' → 'Q' and 'æ' → 'a' (the Swift rules emit
-// US symbols; misaki's GB vocab has Q / a instead). A deliberate deviation from Swift, found by E221 I3.
+// US symbols; misaki's GB vocab has Q / a instead). A deliberate deviation from Swift, found by I3.
 const ALLOWED = new Set('AIOQWYaiuæɑɒɔəɛɜɪʊʌᵻbdfhijklmnpstuvwzðŋɡɹɾʃʒʤʧθˈˌ ');
 const LETTER = { a: 'A', b: 'bi', c: 'si', d: 'di', e: 'i', f: 'ɛf', g: 'ʤi', h: 'Aʧ', i: 'I', j: 'ʤA', k: 'kA', l: 'ɛl',
   m: 'ɛm', n: 'ɛn', o: 'O', p: 'pi', q: 'kju', r: 'ɑɹ', s: 'ɛs', t: 'ti', u: 'ju', v: 'vi', w: 'dʌbᵊlju', x: 'ɛks', y: 'wI', z: 'zi' };
@@ -64,7 +64,7 @@ export class RuleFallback {
     const ph = comps.map(c => this.component(c)).filter(Boolean).join(' ');
     let s = [...ph].filter(c => ALLOWED.has(c)).join('');
     if (!s) s = this.spellOut(n);
-    if (this.gbGoat) s = s.replaceAll('O', 'Q').replaceAll('æ', 'a'); // E221 I3: misaki GB vocab has 'Q' / 'a', not 'O' / 'æ'
+    if (this.gbGoat) s = s.replaceAll('O', 'Q').replaceAll('æ', 'a'); // I3: misaki GB vocab has 'Q' / 'a', not 'O' / 'æ'
     return [s, 2];
   }
 }

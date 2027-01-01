@@ -203,14 +203,11 @@ def _make_predict(original: Any) -> Any:
             if not inner.active():
                 # not a gate: disabled
                 return original(inner.stock(), img, *args, **kwargs)
-            return [
-                run_accelerated(
-                    inner.record,
-                    "rembg birefnet predict",
-                    inner.engine.predict_mask,
-                    img,
-                )
-            ]
+            return _dropin.or_original(
+                inner.record,
+                lambda: [run_accelerated(inner.record, "rembg birefnet predict", inner.engine.predict_mask, img)],
+                lambda: original(inner.stock(), img, *args, **kwargs),
+            )
         # not a gate: not a tinyfused session
         return original(self, img, *args, **kwargs)
 

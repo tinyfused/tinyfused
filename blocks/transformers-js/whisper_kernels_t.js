@@ -1,4 +1,4 @@
-// tinyfused Whisper encoder kernels, TEMPLATED on the width D (DH = 64). Whisper family member 2+ (E478).
+// tinyfused Whisper encoder kernels, TEMPLATED on the width D (DH = 64). Whisper family member 2+.
 // SPDX-License-Identifier: MIT
 // Only the two kernels of whisper_kernels.js that bake tiny's width are generated here (im2col2: 384 / 1152;
 // attention: qkv row 288 = 3D/4 vec4s, k / v offsets 96 / 192, o row 96). gemmFallback, layerNorm (takes D), im2col1
@@ -21,7 +21,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   function attention({ T = 1500, BR = 128, BC = 32, qscale, h16 = false, refill = false, dot16 = false, pv16 = false }) {
     if (pv16 && !h16) throw new Error('pv16 needs h16');
     const ET = h16 ? 'vec4<f16>' : 'vec4f', cv = (s) => (h16 ? `vec4<f16>(${s})` : s);
-    // E486 pv16: P·V of one BC tile accumulated in f16 (f16 FMA, no per-element f16 → f32 conversion of V), then
+    // pv16: P·V of one BC tile accumulated in f16 (f16 FMA, no per-element f16 → f32 conversion of V), then
     // acc = acc · alpha + f32(tile sum) once per tile (the GEMM h16 flush pattern). Approximate → gate.
     const pvBody = pv16 ? `var a16: array<vec4<f16>, 16>;
     for (var c = 0u; c < 16u; c++) { a16[c] = vec4<f16>(0.0); }

@@ -45,7 +45,7 @@
     "webgpu_core/common.mjs", "webgpu_core/reference.mjs", "webgpu_core/runtime.mjs", "webgpu_core/gpu_work.mjs", "webgpu_core/wasm/simd_core.mjs", "webgpu_core/wasm/encoder.mjs", "webgpu_core/wasm/ordered_gemv.mjs", "webgpu_core/wasm/resize_core.mjs", "webgpu_core/wgsl/flash_attn.mjs",
     "webgpu_core/wgsl/gemm.mjs", "webgpu_core/wgsl/gemv.mjs", "webgpu_core/wgsl/norms_rope.mjs", "webgpu_core/wgsl/vision_conv.mjs",
     "webgpu_core/wgsl/matmul_core.mjs", "webgpu_core/wgsl/fusion.mjs",
-    "types/transformers.d.ts", "README.md", "LICENSE", "ATTRIBUTION.md", "CHANGES.upstream.md"
+    "types/transformers.d.ts", "README.md", "DETAILS.md", "LICENSE", "ATTRIBUTION.md", "CHANGES.upstream.md"
   ],
   "peerDependencies": { "@huggingface/transformers": "^4.3.2 || ^4.4.0" },
   "keywords": ["transformers.js", "embeddings", "feature-extraction", "sentence-transformers", "whisper", "moonshine", "speech-recognition", "segment-anything", "slimsam", "reranker", "cross-encoder", "webgpu", "drop-in"],

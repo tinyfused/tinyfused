@@ -1,5 +1,5 @@
 // tinyfused Whisper decoder-step kernels, TEMPLATED on the model width D and head count H (DH = 64 for every Whisper
-// member). Whisper family member 2+ (E478).
+// member). Whisper family member 2+.
 // SPDX-License-Identifier: MIT
 // = dec_kernels.js (tiny / tiny.en, frozen) with every 384 / 96 / 6 / 768 / 1152 / 24 written from (D, H). Gate T0
 // (tmplchk.js): at D 384 / H 6 every generated WGSL string is byte-identical to dec_kernels.js's for every option
@@ -66,7 +66,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   let c = li % 16u; let kg = li / 16u; let col4 = wg.x * 16u + c;
   var acc = vec4f(0.0);
   ${legacy ? `for (var k = kg; k < ${K}u; k += 16u) { acc += ${ln === null ? 'x' : 'xs'}[k] * vec4f(W[k * ${N / 4}u + col4]); }`
-    : `for (var i = 0u; i < ${K / 16}u; i++) { let k = kg + 16u * i; acc += ${ln === null ? 'x' : 'xs'}[k] * vec4f(W[k * ${N / 4}u + col4]); }`}   // E125: constant trip (E124 lesson), same order
+    : `for (var i = 0u; i < ${K / 16}u; i++) { let k = kg + 16u * i; acc += ${ln === null ? 'x' : 'xs'}[k] * vec4f(W[k * ${N / 4}u + col4]); }`}   // constant trip, same order
   red[li] = acc;
   workgroupBarrier();
   for (var s = 128u; s >= 16u; s >>= 1u) { if (li < s) { red[li] += red[li + s]; } workgroupBarrier(); }
@@ -78,7 +78,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
 }`;
   }
 
-  // E489: crossCombine(NC) fused into the cross out-projection GEMV's prologue. Every WG rebuilds the D-vector from
+  // crossCombine(NC) fused into the cross out-projection GEMV's prologue. Every WG rebuilds the D-vector from
   // the chunk partials with crossCombine's exact arithmetic (same loops, same order), then runs gemv's main loop
   // (byte-identical form, reading xs). Outputs bitwise = cc + gemv (checked by the gate hashes).
   function gemvComb({ K, N, bias, resid, w32, NC }) {
@@ -280,7 +280,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   workgroupBarrier();
   if (li == 0u) { var b = -3.0e38; var bix = 0xffffffffu; for (var j = 0u; j < 64u; j++) { let v = bv[j]; if (v > b) { b = v; bix = bi[j]; } } pv[wg.x] = b; pi[wg.x] = bix; }
 }`;
-  // L3 (E484): EXACT int8 logits screen + f16 rescore. Replaces logitsArg (same pv / pi output, same pickPart after).
+  // L3: EXACT int8 logits screen + f16 rescore. Replaces logitsArg (same pv / pi output, same pickPart after).
   // screen: per row r, ap = s_r · Σ h_i q_ri (q int8, packed 4 per u32), b = ‖h‖₁ · c_r with c_r = max|E_r − s_r q_r| +
   // 1e-4 · max|E_r| (the 1e-4 term covers f32 rounding of both sums: ≤ 2 · 512 · 2^-24 · Σ|h||E| < 1e-4 · ‖h‖₁ max|E|).
   // U[r] = ap + b for allowed rows (−3e38 otherwise); Lm[wg] = max (ap − b) over the WG's allowed rows.

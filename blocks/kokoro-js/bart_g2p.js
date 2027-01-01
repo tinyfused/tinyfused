@@ -1,12 +1,12 @@
-// bart_g2p.js (E655, dev, NOT on the publish list): GPL-free unknown-word fallback for Misaki.
+// bart_g2p.js (NOT on the publish list): GPL-free unknown-word fallback for Misaki.
 // SPDX-License-Identifier: MIT
 // Model: cisco-ai/mini-bart-g2p (Apache-2.0; BART 3+3 layers, d 256, vocab 103; char in -> ARPAbet + stress out;
 // trained on CMUdict + Librispeech alignments per its card). Run with ONNX Runtime Web (WASM), greedy decode,
 // no KV cache (decoder_model.onnx has none; <= 20 output tokens, the card's max length).
 // ARPAbet -> Misaki US alphabet: stress mark (ˈ 1, ˌ 2) before the vowel, AH0 ə / AH1-2 ʌ, ER0 əɹ / ER1-2 ɜɹ,
-// diphthongs as Misaki's capitals (EY A, AY I, AW W, OY Y, OW O). GB: the E233 post-map (l2s_en.js).
-// 0.3.2-dev (run 158, E856 / E858): revision pinned (was 'main'; = main's commit on 2026-11-28, checked bytewise by
-// e858.js); ONNX Runtime Web from the declared dependency (package.json "onnxruntime-web": "1.22.0", subpath ./wasm),
+// diphthongs as Misaki's capitals (EY A, AY I, AW W, OY Y, OW O). GB: the post-map (l2s_en.js).
+// 0.3.2-dev: revision pinned (was 'main'; = main's commit on 2026-11-28, checked bytewise by
+//.js); ONNX Runtime Web from the declared dependency (package.json "onnxruntime-web": "1.22.0", subpath./wasm),
 // not from jsDelivr at run time; its .wasm files are resolved by ORT itself (next to its module) unless the app sets
 // ort.env.wasm.wasmPaths.
 import { ortTurn } from './kokoro_front.js';
@@ -38,10 +38,10 @@ export const gbPost = (s) => s.replaceAll('ɜɹ', 'ɜː').replaceAll('ɑɹ', 'ɑ
 const turnOf = (entry) => (entry === 'onnxruntime-web' ? ortTurn : (task) => task());
 
 export class BartG2P {
-  // 0.3.4 (E939 / E941): ORT entry chain. First 'onnxruntime-web/wasm' (11.2 MB plain wasm; works unbundled and from a
+  // ORT entry chain. First 'onnxruntime-web/wasm' (11.2 MB plain wasm; works unbundled and from a
   // CDN import map — unchanged from 0.3.3). Its 1.22.0 entry does not inline the wasm glue (.mjs), which bundlers such
-  // as Vite do not emit (E924) → session creation fails → second try 'onnxruntime-web' (main entry: glue inlined, jsep
-  // wasm 21.9 MB emitted by the bundler). Both give identical ARPAbet on the 62-word list (Vite test, E939).
+  // as Vite do not emit → session creation fails → second try 'onnxruntime-web' (main entry: glue inlined, jsep
+  // wasm 21.9 MB emitted by the bundler). Both give identical ARPAbet on the 62-word list (Vite test).
   // Literal specifiers so bundlers see both. Model bytes are fetched once.
   static async load() {
     const t0 = performance.now();
@@ -103,9 +103,9 @@ export class BartG2P {
       const s = ph.join(' '); cache.set(w, s ? (british ? gbPost(s) : s) : '');
     }
   }
-  // E655b: route = true sends contraction-suffix pieces ('ve, nt, n't, 'll, 're, 's, 'd, 'm, 't — what Misaki's
+  // route = true sends contraction-suffix pieces ('ve, nt, n't, 'll, 're, 's, 'd, 'm, 't — what Misaki's
   // tokenizer leaves when it splits a contraction it does not know) and pieces without letters to the rule fallback
-  // instead of BART (E655 saw 've' → vˈi). Default off = E655's A4 exactly.
+  // instead of BART (saw 've' → vˈi). Default off = 's A4 exactly.
   fallback(backup, { route = false, cache } = {}) {
     return { call: (token) => {
       if (route && isRuleRouted(token.text)) { this.routed = (this.routed || 0) + 1; return backup.call(token); }

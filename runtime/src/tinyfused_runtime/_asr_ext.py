@@ -14,7 +14,8 @@ from types import SimpleNamespace
 from typing import Any
 
 from . import _sound_files, _whisper_chunks
-from ._torch_state import fp16_only, refused_context, supports_device
+from ._dropin_shared import switched_off
+from ._torch_state import fp16_only, own_calls, refused_context, supports_device
 from ._vision import PackedModel
 
 _WHISPER_MOD = "transformers.models.whisper.modeling_whisper"
@@ -100,6 +101,9 @@ _ALLOWED_GEN_KWARGS = frozenset(
         "length_penalty",
     }
 )
+
+# Arguments of Whisper's own generate(), where None means "as the model says".
+_WHISPER_ARGUMENTS = frozenset({"return_timestamps", "temperature", "task", "language", "generation_config"})
 
 _MODEL_GEN_SETTINGS = (
     "do_sample", "num_beams", "num_return_sequences", "return_timestamps", "no_repeat_ngram_size", "temperature",
@@ -554,11 +558,14 @@ def _check_generate_options(kwargs: Mapping[str, Any], gc: Any, max_beams: int =
     extra = set(kwargs.keys()) - _ALLOWED_GEN_KWARGS
     if extra:
         return f"unsupported generate kwargs {sorted(extra)}"
+    if off := switched_off(gc, {name: value for name, value in kwargs.items() if name not in _WHISPER_ARGUMENTS}):
+        return f"{off}=None requires original"
     # Whisper takes the temperature from the call alone, and samples at any above zero.
     if kwargs.get("temperature") not in (None, 0):
         return f"temperature={kwargs['temperature']} requires original"
     # A setting that the call leaves out comes from the model.
-    kwargs = {**{name: getattr(gc, name, None) for name in _MODEL_GEN_SETTINGS}, **kwargs}
+    given = {name: value for name, value in kwargs.items() if value is not None}
+    kwargs = {**kwargs, **{name: getattr(gc, name, None) for name in _MODEL_GEN_SETTINGS}, **given}
     if bool(kwargs.get("do_sample", False)):
         return "do_sample=True requires original"
     beams = int(kwargs.get("num_beams", 1) or 1)
@@ -573,7 +580,7 @@ def _check_generate_options(kwargs: Mapping[str, Any], gc: Any, max_beams: int =
     if int(kwargs.get("no_repeat_ngram_size", 0) or 0) != 0:
         return "no_repeat_ngram_size requires original"
     temp = kwargs.get("temperature")
-    if temp is not None and float(temp) not in (0.0, 1.0):
+    if temp is not None and temp not in (0.0, 1.0):  # a saved model may hold a tuple, for the retries of Whisper
         return f"temperature={temp} requires original"
     if name := _unknown_setting(gc):
         return f"generation setting {name} requires original"
@@ -735,7 +742,7 @@ def _prepare_generate_call(
     max_new_i = _resolve_max_new(merged, int(prompt_np.shape[1]), int(native.config["dec_max_pos"]), gc, model)
     if isinstance(max_new_i, str):
         return max_new_i
-    if not packed.unchanged(model):
+    if own_calls(model) or not packed.unchanged(model):
         return "layers, config, or weights changed after loading"
     f_unique = merged.get("force_unique_generate_call")
     if f_unique is None:

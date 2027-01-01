@@ -45,6 +45,7 @@ from tinyfused_runtime._categories import CATEGORIES
 from tinyfused_runtime._gradients import as_recorded, recorded
 from tinyfused_runtime._model_watch import follow_loaded_torch
 from tinyfused_runtime._models import UNCOMPARED, Reason, Status
+from tinyfused_runtime._native import clear_card_error
 from tinyfused_runtime._native_hooks import (
     TESTED,
     explicit_reason,
@@ -320,6 +321,7 @@ class _InstanceRoute:
         self._attribute = attribute
         self._routed = routed
         update_wrapper(self, routed)
+        self._tinyfused_route = id(self)  # a wrapper of the caller copies the attributes, but has another identity
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self._routed(*args, **kwargs)
@@ -519,13 +521,16 @@ def restore_entry(package: str, name: str) -> _Method | None:
 
 
 def disabled(block_ids: tuple[str, ...]) -> bool:
-    """Return whether ``TINYFUSED_DISABLE`` turns off any of ``block_ids``."""
+    """Return whether ``TINYFUSED_DISABLE`` turns off any of ``block_ids``. A value that no one can read does."""
     raw = _env._raw_disable_env()
     if raw is None or raw == "0":
         return False
     if raw == "1":
         return True
-    config = _env._config(raw, "0")
+    try:
+        config = _env._config(raw, "0")
+    except ValueError:
+        return True
     return any(config.disabled(block) for block in block_ids)
 
 
@@ -1242,25 +1247,27 @@ def dispatch_accelerated(
             twice = _release_trial.replayable(args, kwargs, (block_ids[0], upstream), original)
             if one is None or not twice or not one.covers(size):
                 return _tried(mod, one, method, original, block_ids[0], activation, args, kwargs, twice, size)
-        if not mod._ROUTE_TALLY.get() and mod._verify.SHADOW.enabled():
-            if isinstance(method, mod._verify.VerifiedSetter):
-                mod._shadowed(
-                    block_ids[0], method.observe, method.reference, args, kwargs
-                )
-                return None
-            return mod._shadowed(block_ids[0], method, original, args, kwargs)
         try:
+            if not mod._ROUTE_TALLY.get() and mod._verify.SHADOW.enabled():
+                if isinstance(method, mod._verify.VerifiedSetter):
+                    mod._shadowed(
+                        block_ids[0], method.observe, method.reference, args, kwargs
+                    )
+                    return None
+                return mod._shadowed(block_ids[0], method, original, args, kwargs)
             return method(*args, **kwargs)
         except Exception as failure:
+            clear_card_error()
+            full = _out_of_memory(failure)
             if (
-                not _out_of_memory(failure)
-                or isinstance(method, mod._verify.VerifiedSetter)
-                or not _release_trial.replayable(args, kwargs, (block_ids[0], upstream), original)
+                not (full or _own_mistake(failure))
+                # A method that draws random numbers draws others here, which are as good as the first.
+                or not _release_trial.replayable(_release_trial.without_owner(args, original), kwargs)
             ):
                 raise
+            reason = MEMORY_FULL if full else f"{MISTAKE} ({type(failure).__name__}: {failure})"
         # Out of the handler, where nothing holds the tensors of the failed run any more.
-        reason = "the kernels ran out of memory, and the original may need less"
-        if _make_room(mod, activation):
+        if full and _make_room(mod, activation):
             reason += ". This model stays with the original"
         mod.note_delegation(getattr(activation, "_record", None), reason)
         return shadow_original(mod, original, args, kwargs)
@@ -1269,14 +1276,54 @@ def dispatch_accelerated(
         mod._CURRENT_ROUTE.reset(context)
 
 
+MEMORY_FULL = "the kernels ran out of memory, and the original may need less"
+_NO_MEMORY = re.compile(r"(?<!illegal )memory|outofmemory|alloc|newbuffer|pinned host|(?:failed|unable) to (?:reserve|upload)|\boom\b", re.IGNORECASE)
+
+
 def _out_of_memory(failure: BaseException) -> bool:
     """Tell whether an accelerated path stopped because the device had no memory left."""
     from tinyfused_runtime import TinyfusedError
 
-    text = str(failure).lower()
-    return isinstance(failure, TinyfusedError) and any(
-        words in text for words in ("out of memory", "outofmemory", "insufficient memory")
-    )
+    if isinstance(failure, TinyfusedError):
+        return _names_memory(failure)
+    return "out of memory" in str(failure).lower() and _own_mistake(failure)  # PyTorch, in our code around the engine
+
+
+MISTAKE = "a check of TinyFused failed"
+_OWN_CODE = {"tinyfused", "tinyfused_runtime", "tinyfused_metal", "tinyfused_cuda", "torch", "numpy"} | sys.stdlib_module_names
+
+
+def _own_mistake(failure: BaseException) -> bool:
+    """Tell whether our code around an engine failed, and neither the engine, nor the original, nor code of the caller."""
+    from tinyfused_runtime import TinyfusedError
+
+    step, packages = failure.__traceback__, set()
+    while step is not None:
+        packages.add(str(step.tb_frame.f_globals.get("__name__")).partition(".")[0])
+        step = step.tb_next
+    return not isinstance(failure, TinyfusedError) and packages <= _OWN_CODE
+
+
+def _names_memory(failure: BaseException) -> bool:
+    # The engines have many words for it, and some only name the allocation that failed.
+    text = str(failure)
+    return not text.startswith("TINYFUSED_VERIFY_STRICT") and _NO_MEMORY.search(text) is not None
+
+
+def or_original(mod: BackendModule, record: dict[str, Any] | None, attempt: Callable[[], Any], original: Callable[[], Any]) -> Any:
+    """Return what ``attempt`` makes with an engine, or the answer of the original if that runs out of memory.
+
+    For a method that the routes do not reach. ``attempt`` holds no code of the caller.
+    """
+    try:
+        return attempt()
+    except Exception as failure:
+        clear_card_error()
+        if not _names_memory(failure):
+            raise
+    _make_room(mod, None)
+    mod.note_delegation(record, MEMORY_FULL)
+    return original()
 
 
 def _make_room(mod: BackendModule, activation: Any) -> bool:
@@ -1285,12 +1332,31 @@ def _make_room(mod: BackendModule, activation: Any) -> bool:
     if close is not None:
         activation.invalidate()
         close()
+    _empty_cache()
+    return close is not None
+
+
+def _empty_cache() -> None:
+    """Give back what PyTorch keeps for later calls."""
     gc.collect()
     torch = sys.modules.get("torch")
-    device = getattr(torch, "mps" if mod._BACKEND == "metal" else "cuda", None)
-    if device is not None:
-        device.empty_cache()  # what PyTorch keeps for later calls
-    return close is not None
+    if torch is None or not hasattr(torch, "cuda"):
+        return
+    torch.cuda.empty_cache()
+    if torch.backends.mps.is_available():
+        torch.mps.empty_cache()
+
+
+def none_if_full(attempt: Callable[[], Any]) -> Any:
+    """Return what ``attempt`` makes with an engine, or None if that runs out of memory."""
+    try:
+        return attempt()
+    except Exception as failure:
+        clear_card_error()
+        if not _names_memory(failure):
+            raise
+    _empty_cache()
+    return None
 
 
 def _tried(
@@ -1326,6 +1392,7 @@ def _tried(
         try:
             return (method.observe if setter else method)(*args, **kwargs)
         except Exception as failure:
+            clear_card_error()
             if _out_of_memory(failure):
                 full.append(True)
             raise
@@ -1335,6 +1402,7 @@ def _tried(
             _make_room(mod, activation)
         return shadow_original(mod, method.reference if setter else original, args, kwargs)
 
+    unclear = one.unclear
     outer, tally = mod._ROUTE_TALLY.get(), [0, 0]
     scope = mod._ROUTE_TALLY.set(tally)
     try:
@@ -1354,8 +1422,8 @@ def _tried(
             outer[1] += tally[1]
     if one.refused is not None:
         mod.warn_load_fallback(block, one.refused)
-        if setter:
-            shadow_original(mod, original, args, kwargs)  # the engine wrote its answer into the object
+    if setter and (one.refused is not None or one.unclear != unclear):
+        shadow_original(mod, original, args, kwargs)  # the engine wrote its answer into the object
     return None if setter else answer
 
 
@@ -1504,6 +1572,29 @@ def shadowed(
         mod._ROUTE_TALLY.reset(scope)
 
 
+def part(mod: BackendModule, original: _Method, method: _Method, block: str, upstream: str, record: dict[str, Any]) -> _Method:
+    """Route a method of a part of a model, which has no activation of its own."""
+
+    @wraps(original)
+    def call(*args: Any, **kwargs: Any) -> Any:
+        if mod._SHADOW_ORIGINAL.get() or not mod._eligible((block,), upstream):
+            return original(*args, **kwargs)
+        if not _release_trial.replayable(args, kwargs):
+            return method(*args, **kwargs)
+        instead = partial(shadow_original, mod, original, args, kwargs)
+        try:
+            return or_original(mod, record, partial(method, *args, **kwargs), instead)
+        except Exception as failure:
+            if not _own_mistake(failure):
+                raise
+            reason = f"{MISTAKE} ({type(failure).__name__}: {failure})"
+        mod.note_delegation(record, reason)
+        return instead()
+
+    call._tinyfused_route = id(call)  # type: ignore[attr-defined]
+    return call
+
+
 def verified(
     mod: BackendModule,
     engine: str,
@@ -1518,8 +1609,12 @@ def verified(
         if mod._SHADOW_ORIGINAL.get():
             return original(*args, **kwargs)
         if bool(mod._ROUTE_TALLY.get()) or not mod._verify.SHADOW.enabled():
-            return accelerated(*args, **kwargs)
-        return mod._shadowed(engine, accelerated, original, args, kwargs, precision)
+            attempt = partial(accelerated, *args, **kwargs)
+        else:
+            attempt = partial(mod._shadowed, engine, accelerated, original, args, kwargs, precision)
+        if not _release_trial.replayable(args, kwargs):
+            return attempt()
+        return or_original(mod, None, attempt, partial(shadow_original, mod, original, args, kwargs))
 
     return call
 
@@ -1671,12 +1766,21 @@ def strided_tensor(torch: Any, tensor: Any) -> bool:
     return isinstance(tensor, torch.Tensor) and tensor.layout == torch.strided
 
 
+# For other settings a zero says something: max_time=0.0 stops a search at once.
+_ZERO_IS_OFF = frozenset(
+    {"no_repeat_ngram_size", "encoder_no_repeat_ngram_size", "min_length", "min_new_tokens", "top_k"}
+    | {"diversity_penalty", "epsilon_cutoff", "eta_cutoff"}
+)
+
+
 def generation_settings_supported(config: Any, *handled: str) -> bool:
     """Reject nondefault generation settings the native decoder cannot honor."""
     try:
         defaults = vars(type(config)())
     except TypeError:
         return False
+    # Transformers 5 keeps None for what nobody set. Files of earlier releases name these values, which do nothing.
+    filled = getattr(type(config), "_get_default_generation_params", dict)()
     accepted_keys = {
         "bos_token_id",
         "pad_token_id",
@@ -1696,7 +1800,7 @@ def generation_settings_supported(config: Any, *handled: str) -> bool:
         name.startswith("_")
         or name in accepted_keys
         or value == defaults.get(name)
-        or (defaults.get(name) is None and value in (False, 0))
+        or (defaults.get(name) is None and (value is False or value == {} or value == filled.get(name) or (name in _ZERO_IS_OFF and value == 0)))
         or (name == "use_cache" and value is True)
         for name, value in vars(config).items()
     )
@@ -1707,6 +1811,19 @@ def generation_options_rejected(options: Mapping[str, Any], *allowed: str) -> li
     return sorted(
         options.keys()
         - {"attention_mask", "num_beams", "do_sample", "max_new_tokens", *allowed}
+    )
+
+
+def switched_off(config: Any, options: Mapping[str, Any]) -> str | None:
+    """Name a setting of the model that the call switches off with None, which the native decoders do not tell from a missing one."""
+    limited = options.get("max_new_tokens") is not None
+    return next(
+        (
+            name
+            for name, value in options.items()
+            if value is None and getattr(config, name, None) is not None and not (limited and name == "max_length")
+        ),
+        None,
     )
 
 
@@ -2422,12 +2539,13 @@ def warn_load_fallback(
     import warnings
 
     from tinyfused_runtime import TinyfusedFallbackWarning
-    from tinyfused_runtime._env import _routed_config
+    from tinyfused_runtime._block import _dispatch_config
 
+    clear_card_error()
     reason_text = re.sub(r"^tf_\w+_create failed: ", "", str(reason))
     full = f"{reason_text}: {detail}" if detail else reason_text
     mod._record_engine_fallback(block, full)
-    if not _routed_config().quiet:
+    if not _dispatch_config().quiet:
         try:
             warnings.warn(
                 f"{block} is using the original ({full})",
@@ -3388,6 +3506,8 @@ _MOD_BOUND_FUNCS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("_default_precision", default_precision),
     ("_shadowed", shadowed),
     ("verified", verified),
+    ("_part", part),
+    ("or_original", or_original),
     ("_shadow_original", shadow_original),
     ("_auto_background", auto_background),
     ("_prepare_module", prepare_module),

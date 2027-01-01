@@ -6,12 +6,10 @@ Match your ONNX export and execution provider to the graph below. The adapter do
 
 ## Core package
 
-ViT and FLAN-T5 need the matching `@tinyfused/webgpu-core` package.
-Run `npm pack` in `packages/tinyfused-webgpu-core` at the same revision and
-install its tarball alongside the adapter.
+ViT and FLAN-T5 need the `@tinyfused/webgpu-core` package of the same version.
 
 ```sh
-npm install /path/to/tinyfused-webgpu-core-*.tgz
+npm install --save-exact @tinyfused/webgpu-core
 ```
 
 ## ViT Base

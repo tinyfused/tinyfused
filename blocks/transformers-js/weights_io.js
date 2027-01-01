@@ -64,7 +64,7 @@ export function dequantU8(Q, model) {
 const f32 = (bits) => new Float32Array(new Uint32Array([bits]).buffer)[0];
 export const T8_LAYOUT = {
   'multilingual-e5-small': { rev: '761b726dd34fb83930e26aab4e9ac3899aa1fa78', fpSize: 235336732, fpTab: 235247, fpTabLen: 192028416, q8Size: 118308185, q8Tab: 566447, scale: f32(0x3c2ccccd), zp: 127 },
-  // E274 (layout read from the pinned files; gate PASS on both backends)
+  // (layout read from the pinned files; gate PASS on both backends)
   'all-MiniLM-L6-v2': { rev: '751bff37182d3f1213fa05d7196b954e230abad9', fpSize: 45297825, fpTab: 121167, fpTabLen: 23440896, q8Size: 22972370, q8Tab: 288599, scale: f32(0x3c06d997), zp: 128 },
   'bge-small-en-v1.5': { rev: 'ea104dacec62c0de699686887e3f920caeb4f3e3', fpSize: 66749212, fpTab: 235247, fpTabLen: 23440896, q8Size: 34014426, q8Tab: 566448, scale: f32(0x3c393939), zp: 128 },
 };

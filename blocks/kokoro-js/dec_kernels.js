@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 // (time-major [rows, C], data at rows OFF .. OFF+T−1). Channels padded to a multiple of 32 (514 → 544, 1090 → 1120);
 // padded channels carry zeros (γ = β = 0 → AdaIN output 0; zero weight rows / columns).
-// Block (from the ONNX graph, run 10): out = (conv2(lrelu0.2(AdaIN2(conv1(pool(lrelu0.2(AdaIN1(x))))))) + conv1x1(up(x))) / √2
+// Block (from the ONNX graph): out = (conv2(lrelu0.2(AdaIN2(conv1(pool(lrelu0.2(AdaIN1(x))))))) + conv1x1(up(x))) / √2
 // pool = depthwise ConvTranspose k3 s2 p1 op1 (decode.3 only), up = nearest ×2 (decode.3 only), conv1x1 without bias.
-import { OFF, memo } from './gen_kernels.js'; // memo: run 14 (E075), see gen_kernels.js
+import { OFF, memo } from './gen_kernels.js'; // memo: see gen_kernels.js
 const V = (t) => (t === 'f16' ? 'vec4<f16>' : 'vec4f');
 const needF16 = (...ts) => (ts.some((t) => t === 'f16' || t === 'h16') ? 'enable f16;\n' : '');
 

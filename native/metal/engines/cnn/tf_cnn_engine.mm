@@ -548,6 +548,7 @@ struct CnnMetalEngine {
             const int C = op.c_out, mid = op.c_mid;
             if (C % 4 || C > kSqueezeGroups * 256 || mid > kSqueezed) return false;
             op.back = mb.alloc((size_t)C * mid * 2);
+            if (!op.back) return false;
             const __fp16* from = (const __fp16*)((const char*)mb.weights.buf.contents + op.w1);
             __fp16* to = (__fp16*)op.back.contents;
             for (int c = 0; c < C; ++c)
@@ -573,8 +574,15 @@ struct CnnMetalEngine {
     void ensure_private_buf(__strong id<MTLBuffer>& buf, size_t& cap, size_t need) {
         if (cap >= need && buf != nil) return;
         size_t sz = std::max<size_t>(need, 256);
-        buf = [mb.ctx.device newBufferWithLength:sz options:MTLResourceStorageModePrivate];
-        cap = sz;
+        buf = mb.alloc_private(sz);
+        cap = buf ? sz : 0;
+    }
+
+    // After a call that failed, the next one makes its buffers again.
+    int failed() {
+        slots.clear(); halves.clear(); slot_caps.clear(); half_caps.clear();
+        mb.drop({ &b_col, &b_tmp, &b_sums, &b_gates, &b_io_in, &b_io_out });
+        return -1;
     }
 
     // Y = X Wᵀ for M rows of X in FP16, with Y in FP32.
@@ -598,6 +606,7 @@ struct CnnMetalEngine {
 
     void ensure_slot(int i, size_t bytes, bool shared) {
         if ((int)slots.size() <= i) { slots.resize(i + 1, nil); slot_caps.resize(i + 1, 0); }
+        if (shared && slots[i] && slots[i].storageMode != MTLStorageModeShared) slot_caps[i] = 0; // the CPU reads or writes this one
         if (shared) mb.ensure_buf(slots[i], slot_caps[i], bytes);
         else ensure_private_buf(slots[i], slot_caps[i], bytes);
     }
@@ -661,16 +670,15 @@ struct CnnMetalEngine {
             ensure_private_buf(b_gates, cap_gates, need_gates);
 
             size_t in_bytes = (size_t)B * H_in * W_in * in_c * (x_is_f16 ? 2 : 4);
+            size_t out_elems = (size_t)B * final_sh.H * final_sh.W * final_sh.C;
+            size_t out_bytes = out_elems * (out_is_f16 ? 2 : 4);
+            if (x_is_nchw) mb.ensure_buf(b_io_in, cap_io_in, in_bytes);
+            if (out_is_nchw || out_is_f16) mb.ensure_buf(b_io_out, cap_io_out, out_bytes);
+            if (!mb.has_room(g_last_error)) return failed();
             if (x_is_nchw) {
-                mb.ensure_buf(b_io_in, cap_io_in, in_bytes);
                 std::memcpy(b_io_in.contents, x_ptr, in_bytes);
             } else {
                 std::memcpy(slots[0].contents, x_ptr, in_bytes);
-            }
-            size_t out_elems = (size_t)B * final_sh.H * final_sh.W * final_sh.C;
-            size_t out_bytes = out_elems * (out_is_f16 ? 2 : 4);
-            if (out_is_nchw || out_is_f16) {
-                mb.ensure_buf(b_io_out, cap_io_out, out_bytes);
             }
 
             mb.begin_pass();
@@ -865,7 +873,7 @@ struct CnnMetalEngine {
                 mb.disp_threads_1d(p_f32_to_f16, tot);
             }
 
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             const void* src_out = (out_is_nchw || out_is_f16) ? b_io_out.contents : slots[out_slot].contents;
             std::memcpy(out_ptr, src_out, (size_t)B * out_sh.H * out_sh.W * out_sh.C * (out_is_f16 ? 2 : 4));
             if (oh) *oh = out_sh.H;
@@ -948,8 +956,9 @@ void* tf_cnn_create(const char* shader_path, const char* tfw_path) {
         eng->p_conv3x3_32         = eng->mb.pso("cnn_conv3x3_32x64_f16");
         eng->p_im2col4_f16        = eng->mb.pso("cnn_im2col4_f16_to_f16");
         eng->p_im2col16_f16       = eng->mb.pso("cnn_im2col16_f16_to_f16");
-        eng->b_zeros = [eng->mb.ctx.device newBufferWithLength:CnnMetalEngine::kZeros * 2 options:MTLResourceStorageModeShared];
-        if (!eng->turn_squeezes()) { g_last_error = "Unsupported size of a squeeze-and-excitation"; delete eng; return nullptr; }
+        eng->b_zeros = eng->mb.alloc(CnnMetalEngine::kZeros * 2);
+        if (!eng->turn_squeezes()) { g_last_error = "Unsupported size of a squeeze-and-excitation"; eng->mb.has_room(g_last_error); delete eng; return nullptr; }
+        if (!eng->mb.has_room(g_last_error)) { delete eng; return nullptr; }
         if (eng->mb.ctx.has_metal4 && !(std::getenv("TF_METAL_DISABLE_M4") && std::getenv("TF_METAL_DISABLE_M4")[0] == '1')) {
             eng->p_m4_sk4 = eng->mb.pso("cnn_m4_gemm_splitk4_16x16_1");
             eng->cnn_m4_enabled = (eng->p_m4_sk4 != nil);

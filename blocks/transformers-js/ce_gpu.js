@@ -1,8 +1,8 @@
-// tinyfused — BERT cross-encoder (cross-encoder/ms-marco-MiniLM-L6-v2) on WebGPU, dev (E500).
+// tinyfused — BERT cross-encoder (cross-encoder/ms-marco-MiniLM-L6-v2) on WebGPU, dev.
 // SPDX-License-Identifier: MIT
 // = embedders r5 GpuEmbedder (emb_gpu.js: packed ragged batches, the same GEMM / attention / LayerNorm kernels from the
 // byte-identical emb_kernels.js, split-K for short inputs) with: per-row token types (embedLNT), the pooler + classifier
-// head on each sequence's CLS row (ceHead), and the Xenova export's names ('bert.' prefix, MatMul base 794, E500a).
+// head on each sequence's CLS row (ceHead), and the Xenova export's names ('bert.' prefix, MatMul base 794).
 // Default Chrome path: fma GEMMs with f16 multiplies (h16, as the shipped embedders) — or h16 false (f32 FMAs).
 import { bindGroup, gpuWork } from './webgpu_core/gpu_work.mjs';
 import { gemmFallback, gemmReduce, layerNorm, attention } from './ce_emb_kernels.js';
@@ -13,17 +13,17 @@ export const CE_MODEL = { repo: 'Xenova/ms-marco-MiniLM-L-6-v2', file: 'onnx/mod
 const u16 = (raw) => { const c = raw.slice(); return new Uint16Array(c.buffer, 0, c.byteLength / 2); };
 
 export class CrossEncoderGpu {
-  // clsLast (E502, M2): the last layer runs attention / out / FFN / LN on each pair's CLS row only (the head reads nothing else).
-  static async create(device, onnxBytes, { model = CE_MODEL, h16 = true, maxB = 64, maxRows = 8192, targetWG = 64, maxSplit = 4, G = 4, poolerTr = true, clsLast = true /* E502 KEPT (−10.3 %) */, att = 'auto' /* E811: mat on NVIDIA, v3s elsewhere */, attOpts = { CH: 32 } /* E504 KEPT (−6.8 %) */, initRows = 1024 /* E508; = maxRows → the old fixed allocation */, f32Bytes = null /* E798: the fp32 original file → exact f32 weights, f32 math */, f32Only = false /* E800 */ } = {}) {
+  // clsLast (M2): the last layer runs attention / out / FFN / LN on each pair's CLS row only (the head reads nothing else).
+  static async create(device, onnxBytes, { model = CE_MODEL, h16 = true, maxB = 64, maxRows = 8192, targetWG = 64, maxSplit = 4, G = 4, poolerTr = true, clsLast = true /* KEPT (−10.3 %) */, att = 'auto' /* mat on NVIDIA, v3s elsewhere */, attOpts = { CH: 32 } /* KEPT (−6.8 %) */, initRows = 1024 /* = maxRows → the old fixed allocation */, f32Bytes = null /* the fp32 original file → exact f32 weights, f32 math */, f32Only = false  } = {}) {
     const g = new CrossEncoderGpu(); Object.assign(g, { device, maxB, maxRows, targetWG, maxSplit, G, model, clsLast });
     const D = model.D, FF = model.FF, D3 = 3 * D, pf = model.prefix; g.D = D; g.H = D / model.DH;
     const I = inits(onnxBytes instanceof Uint8Array ? onnxBytes : new Uint8Array(onnxBytes));
     const pick = (...names) => { for (const n of names) if (I[n]) return I[n]; throw new Error('missing init ' + names.join(' / ')); };
     const need16 = (...names) => { const t = pick(...names); if (t.dtype !== 10) throw new Error('not fp16: ' + names[0]); return u16(t.raw); };
-    // E798 w32: every fp16 tensor is replaced by the fp32 original tensor whose f16 rounding equals it bit for bit
+    // w32: every fp16 tensor is replaced by the fp32 original tensor whose f16 rounding equals it bit for bit
     // (names differ between the two exports for the MatMuls, so the match is by value; every element is checked).
-    // E800 f32Only: onnxBytes IS the fp32 original (cross-encoder/ms-marco-MiniLM-L6-v2 onnx/model.onnx @233902d); the
-    // fp16-export names used below map to it by E800's frozen rule (from E798's value match: 69 names identical, the 36
+    // f32Only: onnxBytes IS the fp32 original (cross-encoder/ms-marco-MiniLM-L6-v2 onnx/model.onnx @233902d); the
+    // fp16-export names used below map to it by 's frozen rule (from 's value match: 69 names identical, the 36
     // MatMuls renamed 794 + 13L + o → 983 + 13L + {0:0, 1:3, 4:6, 10:10, 11:11, 12:12}[o]); no fp16 file is read.
     const w32 = !!f32Bytes || f32Only; g.w32 = w32; if (w32) h16 = false;
     let byBits = null; g.w32Match = { matched: 0, tensors: 0, f32Only };
@@ -70,7 +70,7 @@ export class CrossEncoderGpu {
     const bc = new Float32Array(4); bc.set(f32a('classifier.bias'));
     w.head = { Wp: f32(pf + 'pooler.dense.weight', 'pooler.dense.weight'), bp: f32(pf + 'pooler.dense.bias', 'pooler.dense.bias'), wc: f32('classifier.weight'), bc: up(bc) };
     const buf = (n) => { const b = device.createBuffer({ size: Math.ceil(n * 4 / 16) * 16, usage: S | CD | CS }); g.owned.push(b); return b; };
-    // E508: row-sized activations live in a grow-only arena (alloc below); these are size-independent
+    // row-sized activations live in a grow-only arena (alloc below); these are size-independent
     const a = g.a = { seqs: buf(2 * (maxB + 1)), score: buf(maxB), Pt: buf(2 * targetWG * 4096) };
     g.dims = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | CD });
     g.rb = device.createBuffer({ size: maxB * 4, usage: GPUBufferUsage.MAP_READ | CD });
@@ -80,11 +80,11 @@ export class CrossEncoderGpu {
     const Mc = Math.ceil(maxB / 64) * 64; g.Mc = Mc;
     Object.assign(a, { xc: buf(Mc * D), ctxc: buf(Mc * D), hc: buf(Mc * FF) });
     g.dimsC = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | CD });
-    // E811 'mat': materialised attention; 'auto' = mat on adapter vendor 'nvidia' (E811 screen), else v3s. v3s (attOpts.CH,
+    // 'mat': materialised attention; 'auto' = mat on adapter vendor 'nvidia' (screen), else v3s. v3s (attOpts.CH,
     // default 32) stays compiled as the per-call fallback when S does not fit one storage binding.
     if (att === 'auto') att = (device.adapterInfo && device.adapterInfo.vendor === 'nvidia') ? 'mat' : 'v3s';
     g.mat = att === 'mat'; g.attPath = att; if (g.mat) { att = 'v3s'; attOpts = { CH: (attOpts && attOpts.CH) || 32 }; }
-    // E1041 (run 281): a device without `subgroups` (Safari 26.1) gets v3s's subgroups-free reductions; plain v3 has none here
+    // a device without `subgroups` (Safari 26.1) gets v3s's subgroups-free reductions; plain v3 has none here
     const noSG = !device.features.has('subgroups'); g.noSG = noSG;
     if (noSG && att !== 'v3s') throw new Error(`attention '${att}' needs subgroups`);
     const defs = { embedLNT: embedLNT(D, w32), layerNorm: layerNorm(D), attention: att === 'v3s' ? attentionV3S({ D, DH: model.DH, ...attOpts, noSG }) : attention({ D, DH: model.DH }), head: ceHead(D, poolerTr),
@@ -102,7 +102,7 @@ export class CrossEncoderGpu {
     g.P = P;
     const bg = (p, e) => bindGroup(device, 'MiniLM reranker', { layout: p.getBindGroupLayout(0), entries: Object.entries(e).map(([b, r]) => ({ binding: Number(b), resource: { buffer: r } })) });
     const gm = (k, X, W, Y, B) => ({ k, main: bg(P['g_' + k], { 0: X, 1: W, 2: Y, 3: B, 4: a.Pt, 9: g.dims }), red: bg(P['r_' + k], { 0: a.Pt, 2: Y, 3: B, 9: g.dims }) });
-    // E508 grow-only arena: cap rows (multiple of 64); rebuilds every bind group that references a row-sized buffer
+    // grow-only arena: cap rows (multiple of 64); rebuilds every bind group that references a row-sized buffer
     g.rowBufs = [];
     g.alloc = (cap) => {
       for (const b of g.rowBufs) b.destroy(); g.rowBufs = [];
@@ -129,7 +129,7 @@ export class CrossEncoderGpu {
       head: bg(P.headC, { 0: a.xc, 1: w.head.Wp, 2: w.head.bp, 3: w.head.wc, 4: w.head.bc, 5: a.score, 11: a.seqs }) };
     g.bindMat();
     };
-    // E811: bind groups of the materialised attention (one set for every layer: qkv / ctx / S are shared)
+    // bind groups of the materialised attention (one set for every layer: qkv / ctx / S are shared)
     g.bindMat = () => { if (!g.mat || !g.sBuf) return;
       g.Bm = { qk: bg(P.matQK, { 0: a.qkv, 1: a.mask, 2: g.sBuf, 11: a.seqs, 12: a.sOff }),
         st: bg(P.matSt, { 2: g.sBuf, 3: a.st, 10: a.rowSeq, 11: a.seqs, 12: a.sOff }),
@@ -141,7 +141,7 @@ export class CrossEncoderGpu {
   // pairs: array of { ids, tt } (real tokens only: [CLS] q [SEP] p [SEP] and their segment ids; 1..512 each). → Float32Array [B] logits.
   async score(pairs) { const c = this.prepare(pairs); return this.finish(c, this.encodeCall(c)); }
 
-  // E501 (dev split of score(), same work and order): prepare = layout + uploads; record(pass, c, only) = the call's
+  // (dev split of score, same work and order): prepare = layout + uploads; record(pass, c, only) = the call's
   // dispatches (only: optional Set of labels embed / qkv / att / out / ln1 / ff1 / ff2 / ln2 / head); encodeCall = one
   // pass with everything; finish = readback.
   prepare(pairs) {
@@ -151,7 +151,7 @@ export class CrossEncoderGpu {
     for (let b = 0; b < B; b++) { const n = pairs[b].ids.length; if (n < 1 || n > 512) throw new Error('pair length must be 1..512'); const Lb = Math.max(G, Math.ceil(n / G) * G); seqs[2 * b] = rows; seqs[2 * b + 1] = Lb; rows += Lb; }
     const tail = (32 - (rows % 32)) % 32; seqs[2 * B] = rows; seqs[2 * B + 1] = tail; rows += tail;
     if (rows > this.maxRows) throw new Error(`packed rows ${rows} > maxRows ${this.maxRows}`);
-    if (rows > this.cap) { let c = this.cap; while (c < rows) c *= 2; this.alloc(Math.min(this.maxRows, c)); }   // E508 grow-only
+    if (rows > this.cap) { let c = this.cap; while (c < rows) c *= 2; this.alloc(Math.min(this.maxRows, c)); }   // grow-only
     const ids = new Uint32Array(rows), tt = new Uint32Array(rows), mask = new Uint32Array(rows), pos = new Uint32Array(rows), rowSeq = new Uint32Array(rows).fill(B);
     for (let b = 0; b < B; b++) { const s0 = seqs[2 * b], Lb = seqs[2 * b + 1], src = pairs[b]; for (let t = 0; t < Lb; t++) { rowSeq[s0 + t] = b; pos[s0 + t] = t; if (t < src.ids.length) { ids[s0 + t] = Number(src.ids[t]); tt[s0 + t] = Number(src.tt[t]); mask[s0 + t] = 1; } } }
     const d = this.device, q = d.queue, a = this.a, P = this.P, M = Math.ceil(rows / 64) * 64;
@@ -159,7 +159,7 @@ export class CrossEncoderGpu {
     q.writeBuffer(this.dims, 0, new Uint32Array([M, B, 0, rows]));
     if (this.clsLast) q.writeBuffer(this.dimsC, 0, new Uint32Array([Math.ceil(B / 64) * 64, B, 0, B]));
     const c = { B, rows, M };
-    if (this.mat) {   // E811: S offsets (floats), grow-only S buffer; too large for one binding → v3s for this call
+    if (this.mat) {   // S offsets (floats), grow-only S buffer; too large for one binding → v3s for this call
       const sOff = new Uint32Array(B + 2); let tot = 0, maxL = 0;
       for (let b = 0; b < B; b++) { const Lb = seqs[2 * b + 1]; sOff[b] = tot; tot += this.H * Lb * Lb; maxL = Math.max(maxL, Lb); }
       sOff[B] = tot;

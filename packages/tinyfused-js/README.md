@@ -3,13 +3,14 @@
 Keep your existing model imports. Install `tinyfused` alongside your library and its adapter, then
 add one line to your build configuration or start Node.js with the loader.
 
-For an existing Transformers.js app on Node.js 24+, [build from source](../../docs/from-source.md#javascript)
-or use npm with the following dependencies.
+For a Transformers.js app on Node.js 24 or later, install the loader and the adapter.
 
 ```sh
 npm install --save-exact tinyfused @tinyfused/transformers @huggingface/transformers@4.4.0
 node --import tinyfused/auto app.mjs
 ```
+
+On CPU, MiniLM uses the original library unless you [request WASM](../../docs/getting-started.md#wasm-in-node) when creating the pipeline. The loader only changes where imports resolve.
 
 | Upstream | Drop-in |
 |---|---|

@@ -60,8 +60,17 @@ struct TsFmMetalEngine {
     id<MTLBuffer> b_qkv = nil, b_attn = nil, b_mlp_in = nil, b_mlp_out = nil;
     id<MTLBuffer> b_kc = nil, b_vc = nil, b_out_pad = nil, b_out = nil;
 
-    void ensure_bufs(int B, int S) {
-        if (B <= cap_B && S <= cap_S) return;
+    // After a call that failed, the next one makes its buffers again.
+    int failed() {
+        cap_B = cap_S = 0;
+        mb.drop({ &b_in_f32, &b_in_f16, &b_in_ids, &b_res, &b_xnorm, &b_tmp_a, &b_tmp_b, &b_qkv, &b_attn, &b_mlp_in, &b_mlp_out, &b_kc,
+                  &b_vc, &b_out_pad, &b_out });
+        return -1;
+    }
+
+    // false: no memory, see g_last_error.
+    bool ensure_bufs(int B, int S) {
+        if (B <= cap_B && S <= cap_S) return true;
         int nB = std::max(B, cap_B), nS = std::max(S, cap_S);
         size_t nM = (size_t)nB * nS;
         int qkv_d = (num_heads + 2 * num_kv_heads) * head_dim;
@@ -83,6 +92,7 @@ struct TsFmMetalEngine {
         b_out_pad = mb.alloc(nM * std::max(out_dim_pad, 8) * 4);
         b_out     = mb.alloc(nM * std::max(out_dim, 8) * 4);
         cap_B = nB; cap_S = nS;
+        return mb.has_room(g_last_error);
     }
 
     int m4_act_epi(bool gated) const {
@@ -284,7 +294,7 @@ struct TsFmMetalEngine {
     int forward_f32(const float* in_ptr, int B, int S, float* out_ptr, double* out_ms) {
         @autoreleasepool {
             auto t0 = std::chrono::steady_clock::now();
-            ensure_bufs(B, S);
+            if (!ensure_bufs(B, S)) return failed();
             int M = B * S, D = d_model;
             std::memcpy(b_in_f32.contents, in_ptr, (size_t)M * in_dim * 4);
             mb.begin_pass();
@@ -374,7 +384,7 @@ struct TsFmMetalEngine {
                 }
                 out_bytes = (size_t)B * out_dim * 4;
             }
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             std::memcpy(out_ptr, b_out.contents, out_bytes);
             if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             return 0;
@@ -384,7 +394,7 @@ struct TsFmMetalEngine {
     int forward_tokens_i32(const int* ids, int B, int S, float* out_ptr, double* out_ms) {
         @autoreleasepool {
             auto t0 = std::chrono::steady_clock::now();
-            ensure_bufs(B, S);
+            if (!ensure_bufs(B, S)) return failed();
             int M = B * S, D = d_model;
             std::memcpy(b_in_ids.contents, ids, (size_t)M * 4);
             mb.begin_pass();
@@ -408,7 +418,7 @@ struct TsFmMetalEngine {
                 [e setBuffer:b_out offset:0 atIndex:2]; [e setBytes:&sp length:sizeof(sp) atIndex:3];
                 mb.disp_threads_2d(p_slice_bias, out_dim, M);
             }
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             std::memcpy(out_ptr, b_out.contents, (size_t)M * out_dim * 4);
             if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             return 0;

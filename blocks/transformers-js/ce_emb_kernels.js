@@ -103,7 +103,7 @@ ${store}  }
 // The X tile is stored transposed (As[k][row/4]); the W tile stays f16 (Bs[k][col/4]).
 // h16 = false: f32 tile, f32 FMAs. h16 = true: f16 tile, f16 FMAs into f16 accumulators over each 32-k stage, then
 // added into f32 accumulators (≈ 1.15x faster on the M1 in default Chrome; not bit-identical).
-// E798 w32 (dev copy only): W and its tile stored as f32 (exact fp32 original weights), f32 FMAs; requires h16 false.
+// w32 (dev copy only): W and its tile stored as f32 (exact fp32 original weights), f32 FMAs; requires h16 false.
 export function gemmFallback({ K, N, bias = false, act = 'none', resid = false, alpha = 1, h16 = false, w32 = false }) {
   if (w32 && h16) throw new Error('w32 needs h16 false');
   const WT = w32 ? 'vec4f' : 'vec4<f16>';
@@ -132,7 +132,7 @@ export function gemmFallback({ K, N, bias = false, act = 'none', resid = false, 
     part += `    if (m0 + r0 + ${r}u < rlim) { Pt[((base + m0 + r0 + ${r}u) * N + ${c}) / 4u] = acc${i}; }\n`;
   }
   return /* wgsl */ `
-${w32 ? '// w32: no f16 types (E803: runs without shader-f16)' : 'enable f16;'}
+${w32 ? '// w32: no f16 types (runs without shader-f16)' : 'enable f16;'}
 const K: u32 = ${K}u; const N: u32 = ${N}u;
 @group(0) @binding(0) var<storage, read> X: array<vec4f>;
 @group(0) @binding(1) var<storage, read> W: array<${WT}>;

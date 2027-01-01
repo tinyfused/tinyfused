@@ -3,7 +3,7 @@
 // bge-base-en-v1.5 at 768 wide). Experimental; built by an autonomous AI agent (see README).
 // SPDX-License-Identifier: MIT
 //
-// v3 (E279, development) = embedder_wasm_v2.js + bge-base-en-v1.5. The 384-wide models take EXACTLY the v2 code path
+// v3 (development) = embedder_wasm_v2.js + bge-base-en-v1.5. The 384-wide models take EXACTLY the v2 code path
 // (fwd4_wat.forwardWat + fwd5_leader.js). bge-base uses fwd6_wat.forwardWatP (same kernels, widths 768 / 64 baked)
 // + fwd7_leader.js (worker name suffix -H768); weights 'fp16' (model_fp16.onnx) or 'q4' (model_q4f16.onnx, 4-bit
 // blocks dequantised to f16 in JS with the arithmetic of the WebGPU q4 path, then to f32 like the fp16 file).
@@ -17,7 +17,7 @@ import { dequantQ4v2, encodeModel } from './loader_0a.js';
 import { importExternal } from './cdn.js';
 
 export const VERSION = '0.3.0-dev';
-// 0.4.0-rc.3 (run 158, E856): dependency alias. This CPU path is not reached through pipeline() (it asks for
+// dependency alias. This CPU path is not reached through pipeline (it asks for
 // backend 'webgpu' only). A configuration without a baked module needs wabt from jsDelivr (WABT below), which is
 // opt-in (cdn.js): by default that load throws CdnDisabled and the caller keeps the WebGPU path, with the reason.
 export const TRANSFORMERS_JS = '@huggingface/transformers';
@@ -27,7 +27,7 @@ export const MODELS = {
   'bge-small-en-v1.5': { repo: 'Xenova/bge-small-en-v1.5', revision: 'ea104dacec62c0de699686887e3f920caeb4f3e3', layers: 12, mmBase: 1525, pooling: 'cls', maxLength: 512, weights: ['fp16', 't8'], D: 384 },
   'multilingual-e5-small': { repo: 'Xenova/multilingual-e5-small', revision: '761b726dd34fb83930e26aab4e9ac3899aa1fa78', layers: 12, mmBase: 1525, pooling: 'mean', maxLength: 512, weights: ['fp16', 't8'], D: 384 },
   'bge-base-en-v1.5': { repo: 'Xenova/bge-base-en-v1.5', revision: '4d6cd88e18e51a5e020c2c305726d76ada9c03cf', layers: 12, mmBase: 1525, pooling: 'cls', maxLength: 512, weights: ['fp16', 'q4'], D: 768 },
-  // v0.6-dev (E526, PRE-REGISTERED 11-23 05:1x): 12 × 384 at S ≤ 256 (leader 'L12', 1450 pages); fp16 only until gated
+  // v0.6-dev (PRE-REGISTERED 11-23 05:1x): 12 × 384 at S ≤ 256 (leader 'L12', 1450 pages); fp16 only until gated
   'paraphrase-multilingual-MiniLM-L12-v2': { repo: 'Xenova/paraphrase-multilingual-MiniLM-L12-v2', revision: '2c4055b12046f11709e9df2c122e59ffbdc2f900', layers: 12, mmBase: 1525, pooling: 'mean', maxLength: 128, weights: ['fp16'], D: 384 },
 };
 // must match fwd5_leader.js (384) / fwd7_leader.js (768)
@@ -42,7 +42,7 @@ function simdSupport() {
 }
 
 // Test knobs (not for apps): forceSingleThread (the no-isolation path), forceMulAdd (the no-relaxed-SIMD path).
-// r21 (E920): modules for the shared-memory shapes of the 4 CPU-gated ids, assembled once with wabt 1.0.36 (deterministic)
+// modules for the shared-memory shapes of the 4 CPU-gated ids, assembled once with wabt 1.0.36 (deterministic)
 // and shipped as bytes (cpu_wasm_bins.js, base64, 56.6 KB of modules); each is checked against its sha-256 below before use. Other shapes
 // (single-thread, the L12 model) still assemble at run time with wabt (WABT) as in rc.3.
 const BAKED_SHA = {
@@ -56,7 +56,7 @@ const BAKED_SHA = {
 };
 async function bakedModule(key) {
   const want = BAKED_SHA[key]; if (!want) return null;
-  // E920b: a plain ES module (literal specifier) — no JSON import, so bundlers without a JSON plugin (plain Rollup) build it
+  // a plain ES module (literal specifier) — no JSON import, so bundlers without a JSON plugin (plain Rollup) build it
   const { BINS } = await import('./cpu_wasm_bins.js');
   const b64 = BINS && BINS[key]; if (!b64) throw new Error('baked module missing: ' + key);
   const s = atob(b64), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
@@ -113,7 +113,7 @@ export async function loadEmbedderWasm({ model: modelId = 'all-MiniLM-L6-v2', we
       const I = inits(full), T = I['embeddings.word_embeddings.weight'];
       if (!T || T.raw.byteOffset !== L.fpTab || T.raw.length !== L.fpTabLen) throw new Error('t8: table offset moved');
       return miniLMTensors(I, cfg); })(),
-    (async () => { const [T, tj, tc] = await Promise.all([import('@huggingface/transformers') /* literal: E886 (bundlers) */,getFile('tokenizer.json').then((u) => JSON.parse(td.decode(u))), getFile('tokenizer_config.json').then((u) => JSON.parse(td.decode(u)))]);
+    (async () => { const [T, tj, tc] = await Promise.all([import('@huggingface/transformers') /* literal import for bundlers */,getFile('tokenizer.json').then((u) => JSON.parse(td.decode(u))), getFile('tokenizer_config.json').then((u) => JSON.parse(td.decode(u)))]);
       const C = (tc.tokenizer_class && T[tc.tokenizer_class]) || T.PreTrainedTokenizer; return new C(tj, tc); })(),
   ]);
   info.cache_written = store && deferred.length ? Promise.all(deferred.splice(0).map(([k, u]) => store.put(k, new Response(u)))).then(() => true, (e) => { info.cache_error = String(e); return false; }) : Promise.resolve(false);

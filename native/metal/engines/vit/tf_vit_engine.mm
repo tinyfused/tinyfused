@@ -349,7 +349,7 @@ static inline MPSMatrix* wrap_mps_buf(id<MTLBuffer> buf, NSUInteger offset, int 
     return [[MPSMatrix alloc] initWithBuffer:buf offset:offset descriptor:d];
 }
 
-struct ViTEngine {
+struct ViTEngine : tfmetal::Room {
     tfmetal::Context ctx;
     tfmetal::M4Gemm m4;
 
@@ -538,10 +538,22 @@ struct ViTEngine {
         return wrap_mps_buf(weights.buf, offset, rows, cols, cfg.storage());
     }
 
+    // After a call that failed, the next one makes its buffers and tables again.
+    int failed() {
+        cap_in_bytes = cap_pool_idx_bytes = cap_out_primary_bytes = cap_out_tokens_bytes = 0;
+        cap_B = cap_S = cap_Np = cap_dpt_B = cap_dpt_H = cap_dpt_W = 0;
+        cached_pos_h = cached_pos_w = cached_rope_h = cached_rope_w = -1;
+        drop({ &b_in_shared, &b_patches, &b_patch_out, &b_res, &b_xnorm, &b_qkv, &b_attn, &b_tmp_d, &b_mlp, &b_mlp_gate, &b_proj_pad,
+               &b_pose_proj, &b_pool_idx_shared, &b_text_mask, &b_pos_interp, &b_rope_cos, &b_rope_sin, &b_cls_f16, &b_cls_f32, &b_cls_res,
+               &b_cls_rows, &b_map_a, &b_map_norm, &b_map_mlp, &b_out_primary, &b_out_tokens, &b_dpt_a, &b_dpt_b, &b_dpt_fused, &b_dpt_col });
+        for (int s = 0; s < 4; ++s) drop({ &b_dpt_tap[s], &b_dpt_feat[s] });
+        return -1;
+    }
+
     void ensure_input_buf(size_t bytes) {
         size_t need = std::max<size_t>(bytes, 4096);
         if (need > cap_in_bytes) {
-            b_in_shared = [ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared];
+            b_in_shared = kept([ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared]);
             cap_in_bytes = need;
         }
     }
@@ -549,7 +561,7 @@ struct ViTEngine {
     void ensure_output_primary(size_t bytes) {
         size_t need = std::max<size_t>(bytes, 4096);
         if (need > cap_out_primary_bytes) {
-            b_out_primary = [ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared];
+            b_out_primary = kept([ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared]);
             cap_out_primary_bytes = need;
         }
     }
@@ -557,7 +569,7 @@ struct ViTEngine {
     void ensure_output_tokens(size_t bytes) {
         size_t need = std::max<size_t>(bytes, 4096);
         if (need > cap_out_tokens_bytes) {
-            b_out_tokens = [ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared];
+            b_out_tokens = kept([ctx.device newBufferWithLength:need options:MTLResourceStorageModeShared]);
             cap_out_tokens_bytes = need;
         }
     }
@@ -580,33 +592,33 @@ struct ViTEngine {
 
             const size_t storage = cfg.dino_fp32 ? sizeof(float) : sizeof(uint16_t);
             if (!cfg.is_text) {
-                b_patches   = [ctx.device newBufferWithLength:std::max<size_t>(nMp * cfg.patch_k_pad * storage, 4096) options:MTLResourceStorageModePrivate];
-                b_patch_out = [ctx.device newBufferWithLength:std::max<size_t>(nMp * D * 4, 4096) options:MTLResourceStorageModePrivate];
+                b_patches   = kept([ctx.device newBufferWithLength:std::max<size_t>(nMp * cfg.patch_k_pad * storage, 4096) options:MTLResourceStorageModePrivate]);
+                b_patch_out = kept([ctx.device newBufferWithLength:std::max<size_t>(nMp * D * 4, 4096) options:MTLResourceStorageModePrivate]);
             }
-            b_res       = [ctx.device newBufferWithLength:nM * D * 4 options:MTLResourceStorageModePrivate];
-            b_xnorm     = [ctx.device newBufferWithLength:nM * D * storage options:MTLResourceStorageModePrivate];
-            b_qkv       = [ctx.device newBufferWithLength:nM * 3 * D * storage options:MTLResourceStorageModePrivate];
-            b_attn      = [ctx.device newBufferWithLength:nM * D * storage options:MTLResourceStorageModePrivate];
-            b_tmp_d     = [ctx.device newBufferWithLength:nM * D * storage options:MTLResourceStorageModePrivate];
-            b_mlp       = [ctx.device newBufferWithLength:nM * cfg.mlp_dim * storage options:MTLResourceStorageModePrivate];
+            b_res       = kept([ctx.device newBufferWithLength:nM * D * 4 options:MTLResourceStorageModePrivate]);
+            b_xnorm     = kept([ctx.device newBufferWithLength:nM * D * storage options:MTLResourceStorageModePrivate]);
+            b_qkv       = kept([ctx.device newBufferWithLength:nM * 3 * D * storage options:MTLResourceStorageModePrivate]);
+            b_attn      = kept([ctx.device newBufferWithLength:nM * D * storage options:MTLResourceStorageModePrivate]);
+            b_tmp_d     = kept([ctx.device newBufferWithLength:nM * D * storage options:MTLResourceStorageModePrivate]);
+            b_mlp       = kept([ctx.device newBufferWithLength:nM * cfg.mlp_dim * storage options:MTLResourceStorageModePrivate]);
             if (cfg.use_gated_mlp) {
-                b_mlp_gate = [ctx.device newBufferWithLength:nM * 2 * cfg.mlp_dim * storage options:MTLResourceStorageModePrivate];
+                b_mlp_gate = kept([ctx.device newBufferWithLength:nM * 2 * cfg.mlp_dim * storage options:MTLResourceStorageModePrivate]);
             }
 
-            b_cls_f16   = [ctx.device newBufferWithLength:(size_t)nB * D * 2 options:MTLResourceStorageModePrivate];
-            b_cls_f32   = [ctx.device newBufferWithLength:(size_t)nB * D * 4 options:MTLResourceStorageModePrivate];
-            b_cls_res   = [ctx.device newBufferWithLength:(size_t)nB * D * 4 options:MTLResourceStorageModePrivate];
-            b_cls_rows  = [ctx.device newBufferWithLength:cls_keys(nB) + (size_t)nB * 8 options:MTLResourceStorageModeShared];
+            b_cls_f16   = kept([ctx.device newBufferWithLength:(size_t)nB * D * 2 options:MTLResourceStorageModePrivate]);
+            b_cls_f32   = kept([ctx.device newBufferWithLength:(size_t)nB * D * 4 options:MTLResourceStorageModePrivate]);
+            b_cls_res   = kept([ctx.device newBufferWithLength:(size_t)nB * D * 4 options:MTLResourceStorageModePrivate]);
+            b_cls_rows  = kept([ctx.device newBufferWithLength:cls_keys(nB) + (size_t)nB * 8 options:MTLResourceStorageModeShared]);
             if (cfg.head_type == HEAD_VIT_CLS || cfg.head_type == HEAD_TEXT_POOL) {
-                b_proj_pad = [ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * cfg.proj_dim_pad * 4, 4096) options:MTLResourceStorageModePrivate];
+                b_proj_pad = kept([ctx.device newBufferWithLength:std::max<size_t>((size_t)nB * cfg.proj_dim_pad * 4, 4096) options:MTLResourceStorageModePrivate]);
             }
             if (cfg.head_type == HEAD_VITPOSE) {
-                b_pose_proj = [ctx.device newBufferWithLength:nM * cfg.pose_rows * 4 options:MTLResourceStorageModePrivate];
+                b_pose_proj = kept([ctx.device newBufferWithLength:nM * cfg.pose_rows * 4 options:MTLResourceStorageModePrivate]);
             }
             if (cfg.head_type == HEAD_SIGLIP_MAP) {
-                b_map_a    = [ctx.device newBufferWithLength:(size_t)nB * D * 2 options:MTLResourceStorageModePrivate];
-                b_map_norm = [ctx.device newBufferWithLength:(size_t)nB * D * 2 options:MTLResourceStorageModePrivate];
-                b_map_mlp  = [ctx.device newBufferWithLength:(size_t)nB * cfg.mlp_dim * 2 options:MTLResourceStorageModePrivate];
+                b_map_a    = kept([ctx.device newBufferWithLength:(size_t)nB * D * 2 options:MTLResourceStorageModePrivate]);
+                b_map_norm = kept([ctx.device newBufferWithLength:(size_t)nB * D * 2 options:MTLResourceStorageModePrivate]);
+                b_map_mlp  = kept([ctx.device newBufferWithLength:(size_t)nB * cfg.mlp_dim * 2 options:MTLResourceStorageModePrivate]);
             }
 
             cap_B = nB; cap_S = nS; cap_Np = nNp;
@@ -624,8 +636,9 @@ struct ViTEngine {
             inv_freq[i] = 1.0f / std::pow(cfg.rope_theta, (4.0f * (float)i) / (float)cfg.head_dim);
         }
         constexpr float TWO_PI = 6.28318530717958647692f;
-        b_rope_cos = [ctx.device newBufferWithLength:(size_t)N_p * half_dh * 4 options:MTLResourceStorageModeShared];
-        b_rope_sin = [ctx.device newBufferWithLength:(size_t)N_p * half_dh * 4 options:MTLResourceStorageModeShared];
+        b_rope_cos = kept([ctx.device newBufferWithLength:(size_t)N_p * half_dh * 4 options:MTLResourceStorageModeShared]);
+        b_rope_sin = kept([ctx.device newBufferWithLength:(size_t)N_p * half_dh * 4 options:MTLResourceStorageModeShared]);
+        if (refused) return;
         float* cptr = (float*)[b_rope_cos contents];
         float* sptr = (float*)[b_rope_sin contents];
         for (int py = 0; py < H_p; ++py) {
@@ -659,16 +672,16 @@ struct ViTEngine {
         int F = cfg.dpt_fusion_dim;
 
         for (int s = 0; s < 4; ++s) {
-            b_dpt_tap[s] = [ctx.device newBufferWithLength:(size_t)nB * N_p * D * 2 options:MTLResourceStorageModePrivate];
+            b_dpt_tap[s] = kept([ctx.device newBufferWithLength:(size_t)nB * N_p * D * 2 options:MTLResourceStorageModePrivate]);
         }
         size_t sz0 = (size_t)nB * (4 * H_p) * (4 * W_p) * F * 2;
         size_t sz1 = (size_t)nB * (2 * H_p) * (2 * W_p) * F * 2;
         size_t sz2 = (size_t)nB * H_p * W_p * F * 2;
         size_t sz3 = (size_t)nB * ((H_p + 1) / 2) * ((W_p + 1) / 2) * F * 2;
-        b_dpt_feat[0] = [ctx.device newBufferWithLength:sz0 options:MTLResourceStorageModePrivate];
-        b_dpt_feat[1] = [ctx.device newBufferWithLength:sz1 options:MTLResourceStorageModePrivate];
-        b_dpt_feat[2] = [ctx.device newBufferWithLength:sz2 options:MTLResourceStorageModePrivate];
-        b_dpt_feat[3] = [ctx.device newBufferWithLength:sz3 options:MTLResourceStorageModePrivate];
+        b_dpt_feat[0] = kept([ctx.device newBufferWithLength:sz0 options:MTLResourceStorageModePrivate]);
+        b_dpt_feat[1] = kept([ctx.device newBufferWithLength:sz1 options:MTLResourceStorageModePrivate]);
+        b_dpt_feat[2] = kept([ctx.device newBufferWithLength:sz2 options:MTLResourceStorageModePrivate]);
+        b_dpt_feat[3] = kept([ctx.device newBufferWithLength:sz3 options:MTLResourceStorageModePrivate]);
 
         // Max scratch buffer needed across reassemble, fusion (296x296x64), and head (518x518x32)
         size_t sz_296_f = (size_t)nB * (8 * H_p) * (8 * W_p) * F * 2;
@@ -677,12 +690,12 @@ struct ViTEngine {
         size_t sz_r3 = (size_t)nB * N_p * cfg.dpt_neck_dims[3] * 2;
         size_t max_ab = std::max({sz_296_f, sz_full_h, sz_r0, sz_r3, (size_t)4096});
 
-        b_dpt_a     = [ctx.device newBufferWithLength:max_ab options:MTLResourceStorageModePrivate];
-        b_dpt_b     = [ctx.device newBufferWithLength:max_ab options:MTLResourceStorageModePrivate];
-        b_dpt_fused = [ctx.device newBufferWithLength:max_ab options:MTLResourceStorageModePrivate];
+        b_dpt_a     = kept([ctx.device newBufferWithLength:max_ab options:MTLResourceStorageModePrivate]);
+        b_dpt_b     = kept([ctx.device newBufferWithLength:max_ab options:MTLResourceStorageModePrivate]);
+        b_dpt_fused = kept([ctx.device newBufferWithLength:max_ab options:MTLResourceStorageModePrivate]);
 
         size_t sz_col = (size_t)nB * ((H_p + 1) / 2) * ((W_p + 1) / 2) * 9 * cfg.dpt_neck_dims[3] * 2;
-        b_dpt_col   = [ctx.device newBufferWithLength:std::max(sz_col, (size_t)4096) options:MTLResourceStorageModePrivate];
+        b_dpt_col   = kept([ctx.device newBufferWithLength:std::max(sz_col, (size_t)4096) options:MTLResourceStorageModePrivate]);
 
         cap_dpt_B = nB; cap_dpt_H = nH; cap_dpt_W = nW;
     }
@@ -870,7 +883,6 @@ struct ViTEngine {
                 ? (size_t)B * H_in * W_in * 3
                 : (size_t)B * 3 * H * W * sizeof(float);
             ensure_input_buf(in_bytes);
-            std::memcpy([b_in_shared contents], input_ptr, in_bytes);
 
             ensure_vit_workspace(B, H_p, W_p);
             if (cfg.has_rope_2d) {
@@ -892,11 +904,13 @@ struct ViTEngine {
             bool need_pos_interp = cfg.has_pos_embed && (H_p != base_hp || W_p != base_wp);
             bool run_pos_interp_now = false;
             if (need_pos_interp && (cached_pos_h != H_p || cached_pos_w != W_p)) {
-                b_pos_interp = [ctx.device newBufferWithLength:(size_t)S * D * 4 options:MTLResourceStorageModePrivate];
+                b_pos_interp = kept([ctx.device newBufferWithLength:(size_t)S * D * 4 options:MTLResourceStorageModePrivate]);
                 cached_pos_h = H_p;
                 cached_pos_w = W_p;
                 run_pos_interp_now = true;
             }
+            if (!has_room(g_last_error)) return failed();
+            std::memcpy([b_in_shared contents], input_ptr, in_bytes);
 
             // Command buffer management for 60 Hz UI guardrail (`layers_per_commit`)
             //   lpc == -1: the engine decides
@@ -1696,10 +1710,10 @@ struct ViTEngine {
             if ([cb status] == MTLCommandBufferStatusError) {
                 NSError* cerr = [cb error];
                 g_last_error = cerr ? std::string([[cerr localizedDescription] UTF8String]) : "Metal command buffer failed";
-                return -1;
+                return failed();
             }
             for (id<MTLCommandBuffer> s : sent_cbs)
-                if (tfmetal::cb_failed(s, g_last_error)) return -1;
+                if (tfmetal::cb_failed(s, g_last_error)) return failed();
 
             if (out_primary) {
                 std::memcpy(out_primary, [b_out_primary contents], primary_elems * sizeof(float));
@@ -1738,23 +1752,19 @@ struct ViTEngine {
             int M = B * S;
             size_t in_bytes = (size_t)M * sizeof(int32_t);
             ensure_input_buf(in_bytes);
-            std::memcpy([b_in_shared contents], input_ids, in_bytes);
-            if (hides) {
-                if (!b_text_mask || b_text_mask.length < in_bytes) b_text_mask = [ctx.device newBufferWithLength:in_bytes options:MTLResourceStorageModeShared];
-                int32_t* wanted = (int32_t*)[b_text_mask contents];
-                for (int b = 0; b < B; ++b) for (int s = 0; s < S; ++s) *wanted++ = s < lengths[b];
+            if (hides && (!b_text_mask || b_text_mask.length < in_bytes)) {
+                b_text_mask = kept([ctx.device newBufferWithLength:in_bytes options:MTLResourceStorageModeShared]);
             }
 
             int has_pool_idx = (pool_indices != nullptr) ? 1 : 0;
             if (has_pool_idx) {
                 size_t pb = std::max<size_t>((size_t)B * sizeof(int32_t), 4096);
                 if (pb > cap_pool_idx_bytes) {
-                    b_pool_idx_shared = [ctx.device newBufferWithLength:pb options:MTLResourceStorageModeShared];
+                    b_pool_idx_shared = kept([ctx.device newBufferWithLength:pb options:MTLResourceStorageModeShared]);
                     cap_pool_idx_bytes = pb;
                 }
-                std::memcpy([b_pool_idx_shared contents], pool_indices, (size_t)B * sizeof(int32_t));
             } else if (!b_pool_idx_shared) {
-                b_pool_idx_shared = [ctx.device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+                b_pool_idx_shared = kept([ctx.device newBufferWithLength:4096 options:MTLResourceStorageModeShared]);
                 cap_pool_idx_bytes = 4096;
             }
 
@@ -1763,6 +1773,13 @@ struct ViTEngine {
             size_t primary_elems = (size_t)B * out_d;
             ensure_output_primary(primary_elems * sizeof(float));
             if (out_tokens) ensure_output_tokens((size_t)M * D * sizeof(float));
+            if (!has_room(g_last_error)) return failed();
+            std::memcpy([b_in_shared contents], input_ids, in_bytes);
+            if (hides) {
+                int32_t* wanted = (int32_t*)[b_text_mask contents];
+                for (int b = 0; b < B; ++b) for (int s = 0; s < S; ++s) *wanted++ = s < lengths[b];
+            }
+            if (has_pool_idx) std::memcpy([b_pool_idx_shared contents], pool_indices, (size_t)B * sizeof(int32_t));
 
             id<MTLCommandBuffer> cb = [ctx.queue commandBuffer];
             id<MTLComputeCommandEncoder> compute = nil;
@@ -1952,7 +1969,7 @@ struct ViTEngine {
             if ([cb status] == MTLCommandBufferStatusError) {
                 NSError* cerr = [cb error];
                 g_last_error = cerr ? std::string([[cerr localizedDescription] UTF8String]) : "Metal command buffer failed";
-                return -1;
+                return failed();
             }
             if (out_primary) std::memcpy(out_primary, [b_out_primary contents], primary_elems * sizeof(float));
             if (out_tokens) std::memcpy(out_tokens, [b_out_tokens contents], (size_t)M * D * sizeof(float));
@@ -2156,9 +2173,9 @@ void* tf_vit_create(const char* common_msl_path, const char* vit_msl_path, const
         eng->pso_slice_bias    = make_vit_pso(eng->ctx, @"vit_slice_bias_f32");
         if (c.has_rope_2d) {
             std::vector<float> zeros(3 * D, 0.0f);
-            eng->b_zero_qkv_bias = [eng->ctx.device newBufferWithBytes:zeros.data()
-                                                                length:zeros.size() * sizeof(float)
-                                                               options:MTLResourceStorageModeShared];
+            eng->b_zero_qkv_bias = eng->kept([eng->ctx.device newBufferWithBytes:zeros.data()
+                                                                          length:zeros.size() * sizeof(float)
+                                                                         options:MTLResourceStorageModeShared]);
         }
 
         if (c.head_type == HEAD_DPT_DEPTH) {
@@ -2190,7 +2207,7 @@ void* tf_vit_create(const char* common_msl_path, const char* vit_msl_path, const
                 depth_head_ok = depth_head_ok && C > 0 && C % 16 == 0;
                 widest = std::max(widest, C);
             }
-            eng->b_dpt_zeros = [eng->ctx.device newBufferWithLength:(size_t)widest * 2 options:MTLResourceStorageModeShared];
+            eng->b_dpt_zeros = eng->kept([eng->ctx.device newBufferWithLength:(size_t)widest * 2 options:MTLResourceStorageModeShared]);
             for (id<MTLComputePipelineState> pso : {eng->pso_dpt_neck[0], eng->pso_dpt_neck[1], eng->pso_dpt_neck[2], eng->pso_dpt_neck[3], eng->pso_dpt_conv_bias, eng->pso_dpt_conv_bias_relu,
                                                     eng->pso_dpt_conv_pre, eng->pso_dpt_conv_pre_r1, eng->pso_dpt_conv_pre_r2, eng->pso_dpt_bilinear, eng->pso_dpt_head23, eng->pso_dpt_head3})
                 depth_head_ok = depth_head_ok && pso;
@@ -2222,6 +2239,10 @@ void* tf_vit_create(const char* common_msl_path, const char* vit_msl_path, const
         eng->m4.init(eng->ctx);
         eng->has_few = eng->m4.ready && !c.dino_fp32 && !c.has_rope_2d && !c.is_causal && eng->few.init(eng->ctx, c.head_dim, c.hidden_dim, false, true);
         tfmetal::save_archive(eng->ctx);
+        if (!eng->has_room(g_last_error)) {
+            tf_vit_destroy(eng);
+            return nullptr;
+        }
         if (!eng->missing_key.empty()) {
             g_last_error = "Missing required tensor in .tfw.json: " + eng->missing_key;
             tf_vit_destroy(eng);

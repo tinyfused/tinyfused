@@ -14,10 +14,12 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from copy import deepcopy
 from functools import partial, wraps
+from inspect import signature
 from typing import Any, NamedTuple
 
+from ._dropin_shared import switched_off
 from ._generation_methods import preserve_methods
-from ._torch_state import fp16_only, refused_context
+from ._torch_state import fp16_only, own_calls, refused_context
 from ._vision import PackedModel
 
 SUPPORTED_MODEL_TYPES = frozenset({"t5", "mt5", "umt5", "bart", "mbart"})
@@ -318,9 +320,6 @@ def _check_beams(
     vocab = getattr(native, "vocab_size", None)
     if vocab is not None and int(vocab) < 2 * beams + 1:
         return f"vocab_size={vocab} too small for num_beams={beams}"
-    early = setting("early_stopping", False)
-    if type(early) not in (bool, str) or early not in (False, True, "never"):
-        return f"early_stopping={early!r} with num_beams={beams}"
     penalty = setting("length_penalty", 1.0)
     # The range compared with Transformers. Strong penalties in long searches push
     # its scores below the -1e9 that it gives to empty places.
@@ -359,6 +358,9 @@ def _check_generate_strategy(
     beams = setting("num_beams", 1)
     if type(beams) is not int or beams < 1:
         return f"num_beams={beams!r}"
+    early = setting("early_stopping", False)
+    if type(early) not in (bool, str) or early not in (False, True, "never"):
+        return f"early_stopping={early!r}"
     n_ret = setting("num_return_sequences", 1)
     if type(n_ret) is not int or n_ret != 1:
         return f"num_return_sequences={n_ret!r}"
@@ -371,38 +373,39 @@ def _resolve_special_tokens(
     model: Any, native: Any, setting: Callable[..., Any]
 ) -> _SpecialTokens | str:
     vocab = native.vocab_size
-    bos_fallback = setting("bos_token_id", getattr(model.config, "bos_token_id", None))
-    start_raw = setting(
-        "decoder_start_token_id",
-        getattr(model.config, "decoder_start_token_id", bos_fallback),
-    )
-    ok_s, start_id = _single_int_or_none(start_raw, vocab)
+    # generate() asks generation_config alone: a token that is None there is off, whatever model.config says.
+    ok_s, start_id = _single_int_or_none(setting("decoder_start_token_id", setting("bos_token_id")), vocab)
     if not ok_s or start_id is None:
         return "missing decoder_start_token_id"
-    ok_e, eos_id = _single_int_or_none(
-        setting("eos_token_id", getattr(model.config, "eos_token_id", None)), vocab
-    )
+    ok_e, eos_id = _single_int_or_none(setting("eos_token_id"), vocab)
     if not ok_e or eos_id is None:
         return "unsupported eos_token_id"
-    ok_p, pad_id = _single_int_or_none(
-        setting("pad_token_id", getattr(model.config, "pad_token_id", eos_id)), vocab
-    )
+    ok_p, pad_id = _single_int_or_none(setting("pad_token_id"), vocab)
     if not ok_p:
         return "unsupported pad_token_id"
     ok_fb, forced_bos = _single_int_or_none(setting("forced_bos_token_id"), vocab)
     ok_fe, forced_eos = _single_int_or_none(setting("forced_eos_token_id"), vocab)
     if not ok_fb or not ok_fe:
         return "invalid forced_bos_token_id or forced_eos_token_id"
-    return _SpecialTokens(
+    tokens = _SpecialTokens(
         start_id, eos_id, eos_id if pad_id is None else pad_id, forced_bos, forced_eos
     )
+    if getattr(native, "fixed_tokens", False):
+        for name, token in (("decoder_start", start_id), ("eos", eos_id), ("pad", tokens.pad_id)):
+            if token != getattr(native, f"{name}_token_id"):
+                return f"{name}_token_id={token} is not that of the model"
+    return tokens
 
 
 def _resolve_constraints(
     setting: Callable[..., Any], limit: int
 ) -> tuple[int, int] | str:
     raw_min_len = setting("min_length", 0)
-    raw_min_new = setting("min_new_tokens", 0)
+    raw_min_new = setting("min_new_tokens")
+    if raw_min_new is None:
+        raw_min_new = 0
+    else:
+        raw_min_len = 0  # as in the original, a number of new tokens replaces the length
     if type(raw_min_len) is not int or raw_min_len < 0:
         return f"invalid min_length={raw_min_len!r}"
     if type(raw_min_new) is not int or raw_min_new < 0:
@@ -460,7 +463,9 @@ def _check_generate_env(
     extra = sorted(set(kwargs) - _ALLOWED_GENERATE_KWARGS)
     if extra:
         return f"unsupported generate kwargs: {', '.join(extra)}"
-    return _generation_config(model, kwargs)
+    settings = _generation_config(model, kwargs)
+    off = None if isinstance(settings, str) else switched_off(settings, kwargs)
+    return f"{off}=None" if off else settings
 
 
 def _parse_generate_request(
@@ -475,6 +480,8 @@ def _parse_generate_request(
     if isinstance(gen_cfg, str):
         return gen_cfg
     setting = partial(hooks.generation_setting, gen_cfg, kwargs)
+    if type(kwargs.get("use_cache", setting("use_cache", True))) is not bool:
+        return "use_cache is neither True nor False"
     if err := _check_generate_strategy(hooks, gen_cfg, setting):
         return err
     tensors = _extract_generate_inputs(hooks, torch, model, native, args, kwargs)
@@ -499,7 +506,8 @@ def _parse_generate_request(
         decoder_start_token_id=tokens.start_id,
         eos_token_id=tokens.eos_id,
         pad_token_id=tokens.pad_id,
-        forced_bos_token_id=tokens.forced_bos,
+        # As in the original, the last token is the end, also where it is the first one.
+        forced_bos_token_id=tokens.forced_bos if limit > 1 or tokens.forced_eos is None else None,
         forced_eos_token_id=tokens.forced_eos,
         min_length=constraints[0],
         no_repeat_ngram_size=constraints[1],
@@ -779,6 +787,13 @@ def _make_seq2seq_forward(
     return forward
 
 
+def _beam_fill(model: Any, req: _GreedyRequest) -> int:
+    """Return what stands behind a finished text. Releases with a beam scorer keep a padding token of 0, later ones do not."""
+    search = getattr(type(model), "_beam_search", None)
+    scorer = search is not None and "beam_scorer" in signature(search).parameters
+    return req.pad_token_id if scorer else req.pad_token_id or req.eos_token_id
+
+
 def _make_seq2seq_generate(
     hooks: Any,
     model: Any,
@@ -804,7 +819,7 @@ def _make_seq2seq_generate(
         if _too_large_for_fp32(native, req.input_ids, _FP32_GENERATE_SIZE):
             return _delegate_generate(_FP32_REASON, *args, **kwargs)
         device = req.input_ids.device
-        if not checkpoint.matches(torch, model, device):
+        if own_calls(model) or not checkpoint.matches(torch, model, device):
             return _delegate_generate("modified t5bart model", *args, **kwargs)
 
         def search() -> Any:
@@ -815,8 +830,7 @@ def _make_seq2seq_generate(
                 attention_mask=req.attention_mask,
                 decoder_start_token_id=req.decoder_start_token_id,
                 eos_token_id=req.eos_token_id,
-                # Transformers fills with `pad_token_id or eos_token_id`, so token 0 never fills.
-                fill_token_id=req.pad_token_id or req.eos_token_id,
+                fill_token_id=_beam_fill(model, req),
                 forced_bos_token_id=req.forced_bos_token_id,
                 forced_eos=req.forced_eos_token_id is not None,
                 min_length=req.min_length,

@@ -49,6 +49,7 @@ class BareMetalT5Bart(NativeCalls):
 
     has_typed_device_api = True
     _always_masked_encode = True
+    fixed_tokens = True  # generate() has the start, end and padding token of the packed model
 
     def __init__(
         self,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// dec_w8_s.js — E556 (whisper-small, the one roofline-moving attempt): int8 weight-only decoder GEMVs.
+// dec_w8_s.js — (whisper-small, the one roofline-moving attempt): int8 weight-only decoder GEMVs.
 // Per-output-channel symmetric int8 (s_n = max_k |W[k][n]| / 127, q = round(W / s_n) in [-127, 127]), dequantised in
 // the kernel: y_n = s_n · Σ_k x_k q_kn (+ bias, act, resid as before) — f32 accumulation, scale applied once per
 // column after the reduction (exact algebra; the only error is the weight rounding). Packing: u32 index k · N/4 + c
@@ -25,7 +25,7 @@ export function quantW8(Wf, K, N) {
   return { Q, S, maxErr };
 }
 
-// E557: CW = vec4 columns per workgroup (16 = the f16 kernel's form; 8 / 4 → 2× / 4× the workgroups, 256 / CW
+// CW = vec4 columns per workgroup (16 = the f16 kernel's form; 8 / 4 → 2× / 4× the workgroups, 256 / CW
 // K-groups per column). Reduction tree and epilogue follow CW. Summation order changes → gate, not bitwise.
 export function cwCode(code, CW) {
   if (CW === 16) return code;
@@ -81,9 +81,9 @@ export function applyW8(device, dec, W, { noF16 = false } = {}) {
   const steps0 = dec.stepCBs;
   const on = () => { Object.assign(dec.P, P8); dec.G.layers.forEach((g, i) => Object.assign(g, G8[i])); dec.stepCBs = steps0; state = 'w8'; };
   const off = () => { if (released) throw new Error('f16 decoder weights were released'); Object.assign(dec.P, P16); dec.G.layers.forEach((g, i) => Object.assign(g, G16[i])); dec.stepCBs = steps0; state = 'f16'; };
-  // E557: a w8 variant with its own CW per GEMV ({ qkv, o, cq, co, f1, f2 }, default 16) and its own step loop
+  // a w8 variant with its own CW per GEMV ({ qkv, o, cq, co, f1, f2 }, default 16) and its own step loop
   // (= dec_gpu_t.js steps() for fuseLN, !fuseCC, screen8 — the shipped configuration; throws otherwise).
-  // E559: f16 cross K / V (tiny.en's E151 / E152 'kv16' idea in the per-call path). After the f32 cross-K/V GEMM
+  // f16 cross K / V (tiny.en's 'kv16' idea in the per-call path). After the f32 cross-K/V GEMM
   // (unchanged, into l.KV [1536][2D]) one pass per clip rounds rows 0..1499 to f16 K [1500][D] and V [1500][D]; the
   // cross-attention kernel is dec_kernels_t.js's crossAttn(qscale, 16, kv32 = false) — the existing f16 form.
   let KV16 = null;
@@ -107,7 +107,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
     const crossKV0 = dec.crossKV, wgs = Math.ceil(n / 256);
     dec.crossKV = (enc, out) => { crossKV0(enc, out); const ps = enc.beginComputePass(); ps.setPipeline(cvt);
       for (const x of L) { ps.setBindGroup(0, x.cvt); ps.dispatchWorkgroups(wgs); } ps.end(); };
-    // E565 shareKV(): the same GEMM (dec.P.kvg, same dims uniform, same bind layout) per layer into ONE shared f32
+    // shareKV: the same GEMM (dec.P.kvg, same dims uniform, same bind layout) per layer into ONE shared f32
     // scratch, each followed by its conversion → bitwise the same K / V as above; the 12 per-layer f32 l.KV buffers
     // (1536 × 2D × 4 B each) are destroyed. Release path only (afterwards the f32 cross-attention arms cannot run).
     function shareKV() {
@@ -128,19 +128,19 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
     KV16 = { ca, L, shareKV, bytes: L.length * 2 * 1500 * D * 2 };
     return KV16;
   }
-  // E565 release16(): destroys the f16 copies of the six decoder GEMV weights once the int8 ones are in use (f16 path
+  // release16: destroys the f16 copies of the six decoder GEMV weights once the int8 ones are in use (f16 path
   // unusable afterwards; off() throws). Returns the bytes freed.
-  let released = noF16;   // E566: never uploaded → treated as released
+  let released = noF16;   // never uploaded → treated as released
   function release16() {
     let freed = 0;
     for (const l of dec.B.layers) for (const k of ['qkv', 'o', 'cq', 'co', 'f1', 'f2']) { freed += l[k].size; l[k].destroy(); }
     released = true; return freed;
   }
-  function variant(cw = {}, skip = [], vo = {}) {   // skip (E558 profile only): stage names left out of the step loop
+  function variant(cw = {}, skip = [], vo = {}) {   // skip (profile only): stage names left out of the step loop
     const sk = new Set(skip); const K16 = vo.kv16 ? kv16() : null;
-    // E562 (vo.scr): logitsScreen8 with interleaved quarters (c = k·4 + part: the 4 lanes of a token read consecutive
+    // (vo.scr): logitsScreen8 with interleaved quarters (c = k·4 + part: the 4 lanes of a token read consecutive
     // u32 words). Only the screen's summation order changes; its bound c_r carries the f32 rounding term for any order
-    // (E484 proof), and the rescore (exact f16 arithmetic) is untouched → picks identical by construction.
+    // (proof), and the rescore (exact f16 arithmetic) is untouched → picks identical by construction.
     let SCR = null;
     if (vo.scr) {
       const P4 = D / 16; let code = Kn.logitsScreen8(dec.V, dec.firstFree); const a = `let c = part * ${P4}u + k;`;

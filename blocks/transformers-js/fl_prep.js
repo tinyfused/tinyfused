@@ -1,9 +1,9 @@
-// fl_prep.js — Florence-2 load path: GPU preparation of f16 weights read raw from the fp16 ONNX files (E1116 / E1119,
+// fl_prep.js — Florence-2 load path: GPU preparation of f16 weights read raw from the fp16 ONNX files (
 // prototypes web/florence-dec-prep-jg/prep.js and web/florence-emb-prep-jg/mprep.js).
 // SPDX-License-Identifier: MIT
 // Integer-only kernels (no shader-f16 needed), each checked byte-identical to the JS path it replaces:
 //   TR: f16 [K][N] → rows off..off+N of an f16 [*][K] buffer (transpose), optionally × 0.125 on the f16 bits with exact
-//       round-to-nearest-even (= Float16Array(f32(x) × 0.125)); exhaustive over all 65536 f16 patterns (E1116).
+//       round-to-nearest-even (= Float16Array(f32(x) × 0.125)); exhaustive over all 65536 f16 patterns.
 //   WI: f16 → f32 widen (= the f32 value of each f16, as parseOnnx produces).
 //   PA: writes the elements fl_f16_patch.json restores (the values the JS path would produce), after TR / WI.
 // Usage: const G = makePrep(dev); … G.tr / G.wi / G.table …; G.submit() once, before any use of the outputs.
@@ -105,7 +105,7 @@ export function makePrep(dev) {
   return G;
 }
 
-// prompt rows of a raw f16 [V][D] table as f32 (exact: the same widen + patch as parseOnnx) — E1119 gatherRaw
+// prompt rows of a raw f16 [V][D] table as f32 (exact: the same widen + patch as parseOnnx) — gatherRaw
 let W16 = null;
 const w16 = () => { if (!W16) { const u = new Uint16Array(65536); for (let i = 0; i < 65536; i++) u[i] = i; W16 = new Uint32Array(new Float32Array(new Float16Array(u.buffer)).buffer); } return W16; };
 export function rawGather(rec, D) {

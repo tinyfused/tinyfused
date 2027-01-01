@@ -21,9 +21,9 @@ const rowMeanVar = (D, src) => `  red[li] = ${src}.x + ${src}.y + ${src}.z + ${s
   for (var s = 16u; s > 0u; s >>= 1u) { if (li < s) { red[li] += red[li + s]; } workgroupBarrier(); }
   let inv = inverseSqrt(red[0] / ${D}.0 + 1e-12);`;
 
-// E798 w32: the word table stored as f32 (exact fp32 original weights) instead of f16.
+// w32: the word table stored as f32 (exact fp32 original weights) instead of f16.
 export const embedLNT = (D, w32 = false) => /* wgsl */ `
-${w32 ? '// w32: no f16 types (E803)' : 'enable f16;'}
+${w32 ? '// w32: no f16 types' : 'enable f16;'}
 @group(0) @binding(0) var<storage, read> ids: array<u32>;
 @group(0) @binding(1) var<storage, read> wordE: array<${w32 ? 'vec4f' : 'vec4<f16>'}>;  // [vocab][D/4]
 @group(0) @binding(2) var<storage, read> posE: array<vec4f>;       // [512][D/4]
@@ -42,13 +42,13 @@ ${rowMeanVar(D, 'v')}
   Y[r * ${D / 4}u + li] = d * inv * G[li] + Bt[li];
 }`;
 
-// E503 (M5a): emb_kernels.attention ('v3') with the key-validity test staged in workgroup memory: per chunk, Kq[j] =
+// (M5a): emb_kernels.attention ('v3') with the key-validity test staged in workgroup memory: per chunk, Kq[j] =
 // rowSeq of key j if unmasked, else 0xffffffff (one shared load per key instead of two global loads); every arithmetic
 // line is the v3 kernel's. Dispatch (rows/32, H).
 // NOTE: Ks + Vs at CH 128 already fill the 32 KB limit, so Kq needs a smaller chunk: CH 96 (chunks stay multiples of 4
 // because sequences are padded to 4 rows) → the online-softmax chunking differs from v3 → NOT bitwise; gated.
 // staged = false: the same CH-96 kernel with v3's global-memory validity test (the control that isolates the staging).
-// E1041 (run 281) noSG: the subgroups-free 4-lane reductions shared with emb_kernels (laneReductions).
+// noSG: the subgroups-free 4-lane reductions shared with emb_kernels (laneReductions).
 export const attentionV3S = ({ D, DH, CH = 96, staged = true, noSG = false }) => {
   const R4 = (3 * D) / 4, D4 = D / 4, H4 = DH / 4, per = H4 / 4;
   if (noSG && CH * H4 < 128) throw new Error('attentionV3S noSG: K tile smaller than the workgroup');
@@ -111,7 +111,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
 ${outs}}`;
 };
 
-// E811 (run 153): materialised attention, three kernels per layer (the NVIDIA path; Apple keeps attentionV3S). S[b][h] is
+// materialised attention, three kernels per layer (the NVIDIA path; Apple keeps attentionV3S). S[b][h] is
 // Lb × Lb f32 (row stride Lb) at float offset sOff[b] + h·Lb² (sOff[b] = H · Σ_{b'<b} Lb'²). Keys are confined to the
 // pair (no rowSeq test needed); masked keys → −3e38. Scores use v3s's arithmetic (q pre-scaled, d += dot(q[c], k[c]) over
 // c in order); the softmax is global (max, 1/Σexp) instead of online, and P is normalised before PV → not bitwise vs v3s;
@@ -222,7 +222,7 @@ ${acc}    }
 ${wr}}`;
 };
 
-// E502 (M2, CLS-only last layer). gatherCLS: xc[b] = x[seqs[b].x] (B rows, compact). Dispatch (B), D/4 threads.
+// (M2, CLS-only last layer). gatherCLS: xc[b] = x[seqs[b].x] (B rows, compact). Dispatch (B), D/4 threads.
 export const gatherCLS = (D) => /* wgsl */ `
 @group(0) @binding(0) var<storage, read> X: array<vec4f>;
 @group(0) @binding(1) var<storage, read_write> Xc: array<vec4f>;

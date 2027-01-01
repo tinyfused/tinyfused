@@ -47,7 +47,15 @@ struct Sam23MetalEngine {
     id<MTLBuffer> b_qkv = nil, b_q = nil, b_k = nil, b_v = nil, b_q2 = nil, b_ao = nil, b_mem = nil, b_mem_f32 = nil;
     size_t cap_act = 0, cap_col = 0, cap_qkv = 0, cap_mem = 0;
 
-    void ensure_bufs(int B, int H, int W, int M_mem) {
+    // After a call that failed, the next one makes its buffers again.
+    int failed() {
+        cap_act = cap_col = cap_qkv = cap_mem = 0;
+        mb.drop({ &b_in, &b_a, &b_b, &b_col, &b_tmp, &b_qkv, &b_q, &b_k, &b_v, &b_q2, &b_ao, &b_mem, &b_mem_f32 });
+        return -1;
+    }
+
+    // false: no memory, see g_last_error.
+    bool ensure_bufs(int B, int H, int W, int M_mem) {
         int H0 = (H + 6 - 7) / 4 + 1, W0 = (W + 6 - 7) / 4 + 1;
         int max_d = fpn_dim, max_mlp = mem_mlp_dim;
         for (const auto& b : blocks) { max_d = std::max(max_d, b.dim_out); max_mlp = std::max(max_mlp, b.mlp_dim); }
@@ -63,6 +71,7 @@ struct Sam23MetalEngine {
             b_v = mb.alloc(need_qkv); b_q2 = mb.alloc(need_qkv); b_ao = mb.alloc(need_qkv);
         }
         if (cap_mem < need_mem) { cap_mem = need_mem; b_mem = mb.alloc(need_mem); b_mem_f32 = mb.alloc(need_mem); }
+        return mb.has_room(g_last_error);
     }
 
     int forward(const float* img_nhwc, const float* mem_f32, int B, int H, int W, int M_mem,
@@ -70,7 +79,7 @@ struct Sam23MetalEngine {
     {
         @autoreleasepool {
             auto t0 = std::chrono::steady_clock::now();
-            ensure_bufs(B, H, W, M_mem);
+            if (!ensure_bufs(B, H, W, M_mem)) return failed();
             id<MTLBuffer> Wt = mb.weights.buf;
             std::memcpy([b_in contents], img_nhwc, (size_t)B * H * W * in_c * 4);
             if (mem_layers_n > 0 && mem_f32 && M_mem > 0)
@@ -356,7 +365,7 @@ struct Sam23MetalEngine {
                     std::swap(cur_a, cur_b);
                 }
             }
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             std::memcpy(out_feat, [cur_a contents], (size_t)M * D * 4);
             if (out_h) *out_h = cur_h;
             if (out_w) *out_w = cur_w;

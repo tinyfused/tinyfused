@@ -127,9 +127,14 @@ struct SwinSegMetalEngine {
     id<MTLBuffer> b_io_in = nil, b_io_out = nil;
     size_t cap_act = 0, cap_io_in = 0, cap_io_out = 0;
 
-    id<MTLBuffer> alloc_private(size_t bytes) {
-        size_t sz = std::max<size_t>(bytes, 256);
-        return [mb.ctx.device newBufferWithLength:sz options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> alloc_private(size_t bytes) { return mb.alloc_private(bytes); }
+
+    // After a call that failed, the next one makes its buffers again.
+    int failed() {
+        cap_act = 0;
+        mb.drop({ &b_in, &b_a, &b_b, &b_c, &b_col, &b_tmp, &b_qkv, &b_q, &b_k, &b_v, &b_ao, &b_seg_f[0], &b_seg_f[1], &b_seg_f[2], &b_seg_f[3],
+                  &b_io_in, &b_io_out });
+        return -1;
     }
 
     void ensure_bufs(size_t act_bytes) {
@@ -188,6 +193,7 @@ struct SwinSegMetalEngine {
         int nw_h = Hp / ws, nw_w = Wp / ws, nW = nw_h * nw_w, Sw = ws * ws;
         size_t total = (size_t)nW * Sw * Sw;
         id<MTLBuffer> buf = mb.alloc(total * sizeof(float));
+        if (!buf) return nil; // and the pass will not run
         float* h_mask = static_cast<float*>([buf contents]);
         std::vector<int> reg((size_t)Sw);
         for (int wy = 0; wy < nw_h; ++wy) {
@@ -237,8 +243,9 @@ struct SwinSegMetalEngine {
             ensure_bufs((size_t)B * max_act * 4);
             id<MTLBuffer> Wt = mb.weights.buf;
             size_t in_bytes = (size_t)B * H * W * in_c * (x_is_f16 ? 2 : 4);
+            if (x_is_nchw) mb.ensure_buf(b_io_in, cap_io_in, in_bytes);
+            if (!mb.has_room(g_last_error)) return failed();
             if (x_is_nchw) {
-                mb.ensure_buf(b_io_in, cap_io_in, in_bytes);
                 std::memcpy([b_io_in contents], img_ptr, in_bytes);
             } else {
                 std::memcpy([b_in contents], img_ptr, in_bytes);
@@ -421,7 +428,7 @@ struct SwinSegMetalEngine {
                 [e setBytes:&tot length:4 atIndex:2];
                 mb.disp_threads_1d(p_f32_to_f16, tot);
             }
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             const void* src_out = out_is_f16 ? [b_io_out contents] : [b_b contents];
             std::memcpy(out_ptr, src_out, out_elems * (out_is_f16 ? 2 : 4));
             if (out_tokens) *out_tokens = res_tokens;
@@ -445,8 +452,8 @@ struct SwinSegMetalEngine {
             id<MTLBuffer> Wt = mb.weights.buf;
             const size_t in_bytes = (size_t)B * H * W * in_c * (x_is_f16 ? 2 : 4), out_elems = segformer_outputs(B, H, W);
             if (!reserve_segformer(B, H, W, x_is_nchw ? in_bytes : 0, out_is_nchw || out_is_f16 ? out_elems * (out_is_f16 ? 2 : 4) : 0)) {
-                g_last_error = "No room on the GPU for this batch";
-                return -1;
+                g_last_error = "No memory on the GPU for this batch";
+                return failed();
             }
             std::memcpy([(x_is_nchw ? b_io_in : b_a) contents], img_ptr, in_bytes);
 
@@ -583,7 +590,7 @@ struct SwinSegMetalEngine {
                 [e setBytes:&tot length:4 atIndex:2];
                 mb.disp_threads_1d(p_f32_to_f16, tot);
             }
-            if (!mb.finish_pass(g_last_error)) return -1;
+            if (!mb.finish_pass(g_last_error)) return failed();
             const void* src_out = (out_is_nchw || out_is_f16) ? [b_io_out contents] : [b_a contents];
             std::memcpy(out_seg, src_out, out_elems * (out_is_f16 ? 2 : 4));
             if (out_h) *out_h = H4;

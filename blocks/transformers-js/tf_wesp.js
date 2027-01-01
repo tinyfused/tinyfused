@@ -1,4 +1,4 @@
-// tf_wesp.js — WeSpeaker ResNet34-LM for @tinyfused/transformers (dev, run 334): drop-in `AutoModel` and
+// tf_wesp.js — WeSpeaker ResNet34-LM for @tinyfused/transformers: drop-in `AutoModel` and
 // `AutoProcessor` with transformers.js 4.3.2's interface.
 // SPDX-License-Identifier: MIT
 // (tinyfused code);
@@ -10,12 +10,12 @@
 //   const out = await model(await processor(audio));      // { <graph output name>: Tensor [1, 256] float32 }
 //
 // Accelerated: id 'onnx-community/wespeaker-voxceleb-resnet34-LM' (revision unset | 'main' | pinned), device 'webgpu',
-// dtype unset | 'fp32' | 'auto' | 'q4' | 'bnb4' (the last two ship the same fp32 bytes for this repo, E1098), an
-// adapter with 'shader-f16' (f16 storage, gate E1090) or maxComputeWorkgroupStorageSize ≥ 20480 (f32 storage, gate E1105).
+// dtype unset | 'fp32' | 'auto' | 'q4' | 'bnb4' (the last two ship the same fp32 bytes for this repo), an
+// adapter with 'shader-f16' (f16 storage, gate) or maxComputeWorkgroupStorageSize ≥ 20480 (f32 storage, gate).
 //   - processor(audio): one mono Float32Array at 16 kHz of 16..4000 frames (0.11 s .. 40 s), the model already loaded
 //     through this module → ONE GPU submit computes fbank + CMN + the trunk; it returns the original's contract
 //     { input_features: Tensor [1, T, 80] float32 } (features read back from that submit; they differ from the
-//     original's JS fbank by rel RMS ≈ 3e-6, E1089) and remembers the embedding for that exact tensor.
+//     original's JS fbank by rel RMS ≈ 3e-6) and remembers the embedding for that exact tensor.
 //   - model({ input_features }): the tensor the processor just returned, values unchanged → that embedding (no second
 //     GPU pass); any other [1, T, 80] float32 tensor → the trunk on the GPU from those features (model-only path).
 // Everything else → the original, automatically: other ids / devices / dtypes / revisions, batch > 1, other lengths,

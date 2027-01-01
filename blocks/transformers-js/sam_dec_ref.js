@@ -1,4 +1,4 @@
-// dec_ref.js — E676 step 2 (dev): plain-JS reference of the SlimSAM prompt encoder + mask decoder (HF SamPromptEncoder /
+// dec_ref.js — step 2: plain-JS reference of the SlimSAM prompt encoder + mask decoder (HF SamPromptEncoder /
 // SamMaskDecoder semantics, read off the Xenova ONNX graph: see results of inv.js), f32 storage, f64 accumulation.
 // The WASM path supplies SIMD projections. Without them this remains the JS reference.
 // SPDX-License-Identifier: MIT

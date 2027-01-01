@@ -1,10 +1,10 @@
-// tinyfused SlimSAM-77 encoder kernels (WGSL generators) — rc v0.2 (2026-11-22 run 47). rc v0.1's generators verbatim
+// tinyfused SlimSAM-77 encoder kernels (WGSL generators) — rc v0.2 (2026-11-22). rc v0.1's generators verbatim
 // SPDX-License-Identifier: MIT
-// (gemm3, ln, globalAttnP0 = v0.1 globalAttnP, windowAttnH / windowAttn) plus the dev kernels of the gated E342 config,
+// (gemm3, ln, globalAttnP0 = v0.1 globalAttnP, windowAttnH / windowAttn) plus the dev kernels of the gated config,
 // copied verbatim from the lab's sam_kernels.js (MIT) and trimmed to that one path:
-//   globalAttnU8: global attention, 1 query row per thread, 8 keys per online-softmax step (E338 / E339), rel_h read
-//     from a global scratch filled by relHPre (E332); windowAttnHRV: window attention with one rescale per 14-key row
-//     (E329) and padded query positions packed into whole SIMD groups with an early return (E342).
+//   globalAttnU8: global attention, 1 query row per thread, 8 keys per online-softmax step, rel_h read
+//     from a global scratch filled by relHPre; windowAttnHRV: window attention with one rescale per 14-key row
+// and padded query positions packed into whole SIMD groups with an early return.
 // Shapes baked in: 64×64 tokens (M 4096), hidden 168, 12 heads × head_dim 14, MLP 696, window 14 (64 → 70 padded,
 // 5 × 5 windows), neck 256. Layouts: hidden [4096][C] token-major; QKV [3][12][4096][14]; attention output [4096][168].
 // Needs 'shader-f16'. No subgroup assumptions (SIMD-group packing in windowAttnHRV only affects speed). MIT.
@@ -15,12 +15,12 @@ const rows = (R, f) => Array.from({ length: R }, (_, r) => f(r)).join('\n');
 // GEMM v3: 128 threads, tile 64 × 64, thread (ty = li / 8, tx = li % 8) owns rows ty·4 .. +3 × column groups tx·4 and
 // 32 + tx·4; f16 W in global memory (array<vec4<f16>>, K-major [K][Npad / 4], zero-padded to Npad = ceil(N / 64)·64);
 // f16 A / W tiles in shared memory. mode 'f32': f32 FMAs (storage-only f16). Out[m][n] = epi(sum_k loadA(m, k)·W[n][k]).
-// E749 (0.3-dev): st 'f32' = f32 W in global memory (array<vec4f>, same K-major layout) and f32 A / W tiles in shared
+// (0.3-dev): st 'f32' = f32 W in global memory (array<vec4f>, same K-major layout) and f32 A / W tiles in shared
 // memory → no f16 rounding anywhere in the GEMM (default st 'f16' = the 0.2 rc kernel, unchanged).
 export function gemm3({ N, K, loadA, epi, KS = 8, mode = 'f32', st = 'f16' }) {
   if (K % KS || KS % 8) throw new Error('K % KS');
-  // E1025 (Florence, run 277): st 'w16' = f16 W (global + shared tiles), f32 A tiles, f32 FMAs. For weights that are exactly
-  // f16-representable (E1024: all Florence-2 matrices) every product and the summation order equal st 'f32' → bitwise equal.
+  // (Florence): st 'w16' = f16 W (global + shared tiles), f32 A tiles, f32 FMAs. For weights that are exactly
+  // f16-representable (all Florence-2 matrices) every product and the summation order equal st 'f32' → bitwise equal.
   if (st === 'w16') return gemm3({ N, K, loadA, epi, KS, mode })
     .replace(`var<workgroup> As: array<vec4<f16>, ${KS * 16}>;`, `var<workgroup> As: array<vec4f, ${KS * 16}>;`)
     .replaceAll('] = vec4<f16>(vec4f(loadA(', '] = (vec4f(loadA(');
@@ -74,7 +74,7 @@ ${H ? rows(4, (r) => `    c${r}0 += vec4f(h${r}0); c${r}1 += vec4f(h${r}1);`) : 
   }
 ${out}}`;
 }
-// E757 (U16X, run 145): the encoder's f16 is STORAGE only (shared K / V tiles, the rel_w tile, GEMM tiles; math is
+// (U16X): the encoder's f16 is STORAGE only (shared K / V tiles, the rel_w tile, GEMM tiles; math is
 // f32). On adapters without 'shader-f16' (Chrome on Linux / NVIDIA today) the same halves are stored in u32 with the
 // core builtins pack2x16float / unpack2x16float, so every stored value is the same half → expected bit-identical to the
 // f16 path (WGSL leaves the f32 → f16 rounding to the implementation; the gate decides, not this comment).
@@ -158,8 +158,8 @@ function globalAttnP0(R = 2, { pk = false, rw16 = false } = {}) {
           let v0 = kvh_(va.xy); let v1 = kvh_(va.zw); let v2 = kvh_(vb.xy); let v3 = kvh_(vb.zw);` : `
           let k0 = vec4f(kt[t]); let k1 = vec4f(kt[t + 1u]); let k2 = vec4f(kt[t + 2u]); let k3 = vec4f(kt[t + 3u]);
           let v0 = vec4f(vt[t]); let v1 = vec4f(vt[t + 1u]); let v2 = vec4f(vt[t + 2u]); let v3 = vec4f(vt[t + 3u]);`;
-  // E1168 C2: packed halves are read with the core builtin unpack2x16float (exact f16 → f32 widening) instead of
-  // bitcast<vec4<f16>>(vec2u), which naga (wgpu / Deno) rejects (E1167 V6).
+  // C2: packed halves are read with the core builtin unpack2x16float (exact f16 → f32 widening) instead of
+  // bitcast<vec4<f16>>(vec2u), which naga (wgpu / Deno) rejects (V6).
   const shared = pk ? `var<workgroup> kv: array<vec4u, 256>;\nfn kvh_(x: vec2u) -> vec4f { return vec4f(unpack2x16float(x.x), unpack2x16float(x.y)); }` : `var<workgroup> kt: array<vec4<f16>, 256>;\nvar<workgroup> vt: array<vec4<f16>, 256>;`;
   return `
 enable f16;
@@ -242,7 +242,7 @@ function rhGlobal(src, T) {
   return s;
 }
 // Global attention v0.2 = dev globalAttnU(R, { rw16: true, u2: 8, rhg: 'f32' }) (pairwise trees over 8 keys per max /
-// rescale step). Bindings: Q, K, V, RH, RW, O, RHS. Dispatch [64 / R, 12, 1]. Gated with R = 1 (E339g).
+// rescale step). Bindings: Q, K, V, RH, RW, O, RHS. Dispatch [64 / R, 12, 1]. Gated with R = 1.
 export function globalAttnU8(R = 1) {
   const src = rhGlobal(globalAttnP0(R, { pk: true, rw16: true }), 'f32');
   const KR = (t, s) => `
@@ -271,7 +271,7 @@ ${['a', 'b', 'c', 'd'].map((c, ci) => `            a${r}${c} += ${tree(S.map((s)
   return src.slice(0, i0) + bodyU.slice(1) + src.slice(i1);
 }
 
-// Windowed attention with K / V tiles stored f16 in shared memory (12.5 KB); q and all math f32 (E311).
+// Windowed attention with K / V tiles stored f16 in shared memory (12.5 KB); q and all math f32.
 export function windowAttnH() {
   return 'enable f16;\n' + windowAttn()
     .replace('var<workgroup> kt: array<vec4f, 784>;', 'var<workgroup> kt: array<vec4<f16>, 784>;')
@@ -280,7 +280,7 @@ export function windowAttnH() {
     .replace(/vt\[li \* 4u( \+ \du)?\] = (v4|v2t)\(([^;]*?)\);/g, (m, o, f, a) => `vt[li * 4u${o || ''}] = vec4<f16>(${f}(${a}));`)
     .replace(/kt\[t( \+ \du)?\]/g, (m) => `vec4f(${m})`).replace(/vt\[t( \+ \du)?\]/g, (m) => `vec4f(${m})`);
 }
-// E329: windowAttnH with one online-softmax rescale per key ROW (14 scores, one max, one rescale).
+// windowAttnH with one online-softmax rescale per key ROW (14 scores, one max, one rescale).
 export function windowAttnHR() {
   const src = windowAttnH();
   const sc = rows(14, (j) => `      let s${j} = rh + rw${j} + dot(qa, vec4f(kt[t + ${4 * j}u])) + dot(qb, vec4f(kt[t + ${4 * j + 1}u])) + dot(qc, vec4f(kt[t + ${4 * j + 2}u])) + dot(qd, vec4f(kt[t + ${4 * j + 3}u]));`);
@@ -303,7 +303,7 @@ ${acc('ad', 3)}`;
   const rhl = src.slice(i0, src.indexOf('\n', i0) + 1);
   return src.slice(0, i0) + rhl + body + src.slice(i1);
 }
-// E342: windowAttnHR with padded query positions packed into whole SIMD groups (transposed lane mapping in the
+// windowAttnHR with padded query positions packed into whole SIMD groups (transposed lane mapping in the
 // right-column windows, wx == 4) and an early return after the only barrier. Key tiles keep position order → bitwise.
 export function windowAttnHRV() {
   const s = windowAttnHR()

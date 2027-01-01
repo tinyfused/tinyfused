@@ -1,10 +1,10 @@
 // tinyfused Whisper encoder on WebGPU, TEMPLATED: the width D, FFN width F and layer count NL are read from the ONNX
 // file (conv1.bias, layers.0.fc1.bias, the /layers.N/fc1/MatMul nodes); heads H = D / 64. Whisper family member 2+
-// (E478).
+//.
 // SPDX-License-Identifier: MIT
 // = enc_gpu.js (frozen, tiny / tiny.en) with 384 / 1536 / 4 / 1152 (= 3D) / 6 (= H) from (D, F, NL, H) and the q-scale /
 // LN-eps constants found through their consumer nodes (not by tiny's constant names). Kernels: whisper_kernels_t.js
-// (identical WGSL at D 384, E478 T0). Gate T1: tiny through this file reproduces the E475 text hashes.
+// (identical WGSL at D 384, T0). Gate T1: tiny through this file reproduces the text hashes.
 import { bindGroup } from './webgpu_core/gpu_work.mjs';
 import { gemmFallback, layerNorm, im2col1, copy, makeEncKernels } from './whisper_kernels_t.js';
 import { listGraph, readInitializers, readConstants } from './onnx_tap.js';

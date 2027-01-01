@@ -224,7 +224,8 @@ class _TtmLauncher:
         )
         ret_dict = bound.get("return_dict")
         if ret_dict is None:
-            ret_dict = bool(getattr(self._model, "return_dict", True))
+            # Earlier releases of the library call it use_return_dict.
+            ret_dict = bool(getattr(self._model, "return_dict", getattr(self._model, "use_return_dict", True)))
         if self._light_mode:
             out = self._out_cls(prediction_outputs=pred)
         else:
